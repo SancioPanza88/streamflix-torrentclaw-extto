@@ -18,6 +18,8 @@ class MovieMasterExtractor : Extractor() {
     private val service = Service.build(mainUrl)
 
     companion object {
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private val LANGUAGE_ORDER = listOf("latino", "castellano", "subtitulado")
         private val LANGUAGE_LABELS = mapOf(
             "latino" to "Latino",
@@ -97,17 +99,29 @@ class MovieMasterExtractor : Extractor() {
         return Video(
             source = videoUrl,
             type = MimeTypes.APPLICATION_M3U8,
-            headers = mapOf("Referer" to "$mainUrl/")
+            headers = mapOf(
+                "User-Agent" to USER_AGENT,
+                "Referer" to "$mainUrl/"
+            )
         )
     }
 
     private interface Service {
         companion object {
             fun build(baseUrl: String): Service {
+                val client = NetworkClient.default.newBuilder()
+                    .addInterceptor { chain ->
+                        val request = chain.request().newBuilder()
+                            .header("User-Agent", USER_AGENT)
+                            .build()
+                        chain.proceed(request)
+                    }
+                    .build()
+
                 val retrofit = Retrofit.Builder()
                     .baseUrl(baseUrl)
                     .addConverterFactory(ScalarsConverterFactory.create())
-                    .client(NetworkClient.default)
+                    .client(client)
                     .build()
 
                 return retrofit.create(Service::class.java)

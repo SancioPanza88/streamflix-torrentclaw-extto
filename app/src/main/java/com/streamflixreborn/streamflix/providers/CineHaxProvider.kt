@@ -9,6 +9,7 @@ import com.streamflixreborn.streamflix.extractors.MovieMasterExtractor
 import com.streamflixreborn.streamflix.models.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.net.URLEncoder
@@ -16,18 +17,14 @@ import java.util.concurrent.TimeUnit
 import com.streamflixreborn.streamflix.utils.TMDb3
 
 /**
- * CineHax proxies TMDb metadata (its item ids ARE TMDb ids) through a WordPress theme, so
- * catalog/search/detail lean on [TmdbUtils] instead of scraping HTML for that data. The only
- * scraping needed is resolving playable servers: the /watch/ detail page links to an "UNLIMPLAY"
- * embed page whose HTML contains a server-rendered `const EMBEDS = {...}` JSON blob mapping
- * language -> server label -> real embed URL (remux.unlimplay.com is a first-party direct MP4
- * CDN; the rest are hosts already covered by the shared [Extractor] system).
+ * CineHax provider for StreamFlix.
+ * Scrapes metadata and catalog from cinehax.com and resolves streams via MovieMasterExtractor.
  */
 object CineHaxProvider : Provider {
 
     override val name = "CineHax"
     override val baseUrl = "https://cinehax.com"
-    override val logo = "https://cinehax.com/wp-content/uploads/2026/06/cropped-favicon-192x192.jpg"
+    override val logo = "https://cinehax.com/content/uploads/1/logo-ed0267ff.png"
     override val language = "es"
 
     private const val TAG = "CineHaxProvider"
@@ -42,18 +39,6 @@ object CineHaxProvider : Provider {
         "castellano" to "Castellano",
     )
     private val PRIORITY_SERVERS = listOf("remux")
-
-    private val HOME_CATEGORY_LABELS = mapOf(
-        "trending_all" to "Tendencias",
-        "trending_movies" to "Películas en tendencia",
-        "trending_series" to "Series en tendencia",
-        "popular_movies" to "Películas populares",
-        "popular_tv" to "Series populares",
-        "top_rated_movies" to "Películas mejor valoradas",
-        "top_rated_tv" to "Series mejor valoradas",
-        "now_playing_movies" to "En cartelera",
-        "upcoming_movies" to "Próximamente",
-    )
 
     private val GENRES = listOf(
         "movie:action" to "Acción",
@@ -105,7 +90,7 @@ object CineHaxProvider : Provider {
 
     // endregion
 
-    // region Catalog (TMDb-shaped JSON, no HTML scraping)
+    // region Catalog
 
     private fun JSONObject.toShow(): Show? {
         val id = optInt("id", -1).takeIf { it != -1 } ?: return null
@@ -133,47 +118,131 @@ object CineHaxProvider : Provider {
         }
     }
 
-    private fun humanizeKey(key: String) = key.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    private fun showKey(show: Show): String = when (show) {
+        is Movie -> "movie:${show.id}"
+        is TvShow -> "tv:${show.id}"
+    }
 
     override suspend fun getHome(): List<Category> {
-        val json = JSONObject(get("$baseUrl/wp-json/cinehax/v1/home-data"))
+        val html = get(baseUrl, referer = "$baseUrl/")
         val categories = mutableListOf<Category>()
-        json.keys().forEach { key ->
-            val items = json.optJSONArray(key) ?: return@forEach
-            val shows = (0 until items.length()).mapNotNull { items.optJSONObject(it)?.toShow() }
-            if (shows.isNotEmpty()) {
-                categories.add(Category(name = HOME_CATEGORY_LABELS[key] ?: humanizeKey(key), list = shows))
+
+        // 1. Destacados carousel from embedded JSON: var movies = [...]
+        val moviesMatch = Regex("""var\s+movies\s*=\s*(\[\s*\{.*?\}\s*\]);""").find(html)
+        if (moviesMatch != null) {
+            try {
+                val jsonArr = JSONArray(moviesMatch.groupValues[1])
+                val carouselShows = mutableListOf<Show>()
+                for (i in 0 until jsonArr.length()) {
+                    val it = jsonArr.optJSONObject(i) ?: continue
+                    val link = it.optString("link").ifEmpty { it.optString("watch_link") }
+                    val isTv = link.contains("/serie/") || it.optString("type").contains("serie", ignoreCase = true)
+                    val id = Regex("""/(?:pelicula|serie)/(\d+)""").find(link)?.groupValues?.get(1)
+                        ?: it.optInt("id", 0).takeIf { n -> n > 0 }?.toString() ?: continue
+                    val title = it.optString("title_text").ifEmpty { it.optString("title") }
+                    val poster = it.optString("thumbnail").takeIf { s -> s.isNotEmpty() }
+                    val banner = it.optString("bg").takeIf { s -> s.isNotEmpty() }
+                    val rating = it.optDouble("rating", Double.NaN).takeIf { d -> !d.isNaN() }
+                    val released = it.optString("release").takeIf { s -> s.isNotEmpty() }
+                    val desc = it.optString("desc").takeIf { s -> s.isNotEmpty() }
+
+                    if (isTv) {
+                        carouselShows.add(
+                            TvShow(
+                                id = id,
+                                title = title,
+                                overview = desc,
+                                poster = poster,
+                                banner = banner,
+                                rating = rating,
+                                released = released,
+                            )
+                        )
+                    } else {
+                        carouselShows.add(
+                            Movie(
+                                id = id,
+                                title = title,
+                                overview = desc,
+                                poster = poster,
+                                banner = banner,
+                                rating = rating,
+                                released = released,
+                            )
+                        )
+                    }
+                }
+                if (carouselShows.isNotEmpty()) {
+                    categories.add(Category(name = Category.FEATURED, list = carouselShows))
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to parse var movies: ${e.message}")
             }
         }
+
+        val doc = Jsoup.parse(html)
+
+        fun parseCard(a: org.jsoup.nodes.Element): Show? {
+            val href = a.attr("href")
+            val id = Regex("""/(?:pelicula|serie)/(\d+)""").find(href)?.groupValues?.get(1) ?: return null
+            val isTv = href.contains("/serie/")
+            val img = a.selectFirst("img")
+            var title = img?.attr("alt").orEmpty().ifEmpty { a.attr("title") }
+            if (title.isEmpty()) {
+                title = a.selectFirst("h2, h3, h4, span")?.text().orEmpty().ifEmpty { a.attr("title") }
+            }
+            title = title.replace(Regex("""^Ver\s+""", RegexOption.IGNORE_CASE), "").trim()
+            if (title.isEmpty()) {
+                title = if (isTv) "Serie $id" else "Película $id"
+            }
+            val poster = img?.attr("src")?.takeIf { it.isNotEmpty() }
+            val rating = a.selectFirst(".cx-vote, .rating")?.text()?.let {
+                Regex("""[\d.]+""").find(it)?.value?.toDoubleOrNull()
+            }
+            val released = a.selectFirst("p")?.text()?.let {
+                Regex("""\b(19\d\d|20\d\d)\b""").find(it)?.value
+            }
+
+            return if (isTv) {
+                TvShow(id = id, title = title, poster = poster, banner = poster, rating = rating, released = released)
+            } else {
+                Movie(id = id, title = title, poster = poster, banner = poster, rating = rating, released = released)
+            }
+        }
+
+        // 2. Sections and sliders in DOM order (matching site layout)
+        doc.select(".scroll-section, #top-slider-container, #top-series-slider-container").forEach { element ->
+            if (element.id() == "cx-continue") return@forEach
+
+            val (name, container) = when (element.id()) {
+                "top-slider-container" -> "Top Películas Hoy" to element
+                "top-series-slider-container" -> "Top Series Hoy" to element
+                else -> {
+                    val hTag = element.selectFirst("h2, h3") ?: return@forEach
+                    val title = hTag.text().replace(Regex("""Ver todo.*""", RegexOption.IGNORE_CASE), "").trim()
+                    if (title.isEmpty()) return@forEach
+                    title to element
+                }
+            }
+
+            val shows = container.select("a[href]").mapNotNull { parseCard(it) }.distinctBy { showKey(it) }
+            if (shows.isNotEmpty()) {
+                categories.add(Category(name = name, list = shows))
+            }
+        }
+
         return categories
     }
 
-    @Volatile
-    private var cachedNonce: String? = null
-
-    private fun getValidNonce(): String {
-        cachedNonce?.let { return it }
-        val html = get(baseUrl)
-        val nonce = Regex(""""nonce"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)
-            ?: throw Exception("Nonce not found in CineHax")
-        cachedNonce = nonce
-        return nonce
-    }
-
-    private fun fetchWithNonce(action: String, queryParams: String): JSONObject {
-        val urlBuilder = { nonce: String -> "$baseUrl/wp-admin/admin-ajax.php?action=$action&$queryParams&nonce=$nonce" }
-        var response = try {
-            get(urlBuilder(getValidNonce()))
+    private fun fetchAjax(action: String, queryParams: String): JSONObject {
+        val url = "$baseUrl/ajax?action=$action&$queryParams"
+        val response = try {
+            get(url, referer = "$baseUrl/")
         } catch (e: Exception) {
+            Log.w(TAG, "Ajax error for $url: ${e.message}")
             ""
         }
-        
-        // If 403 or failed, clear nonce and retry once
-        if (response.isBlank() || response.contains("Forbidden") || !JSONObject(response).optBoolean("success")) {
-            cachedNonce = null
-            response = get(urlBuilder(getValidNonce()))
-        }
-        return JSONObject(response)
+        return if (response.isNotBlank()) JSONObject(response) else JSONObject()
     }
 
     override suspend fun search(query: String, page: Int): List<AppAdapter.Item> {
@@ -181,30 +250,47 @@ object CineHaxProvider : Provider {
             if (page > 1) return emptyList()
             return GENRES.map { (id, genreName) -> Genre(id = id, name = genreName) }
         }
-        if (page > 1) return emptyList()
 
-        val queryParams = "query=${URLEncoder.encode(query, "UTF-8")}"
-        val json = fetchWithNonce("tmdb_live_search", queryParams)
-        if (!json.optBoolean("success")) return emptyList()
-        val results = json.optJSONArray("data") ?: return emptyList()
-        return (0 until results.length()).mapNotNull { results.optJSONObject(it)?.toShow() }
+        val encodedQuery = URLEncoder.encode(query, "UTF-8")
+        if (page == 1) {
+            val liveJson = fetchAjax("tmdb_live_search", "query=$encodedQuery")
+            if (liveJson.optBoolean("success")) {
+                val results = liveJson.optJSONArray("data")
+                if (results != null) {
+                    val shows = (0 until results.length()).mapNotNull { results.optJSONObject(it)?.toShow() }
+                    if (shows.isNotEmpty()) return shows
+                }
+            }
+        }
+
+        val movies = fetchExplorePage("movie", page, q = query)
+        val tvs = fetchExplorePage("tv", page, q = query)
+        return movies + tvs
     }
 
-    private fun fetchExplorePage(type: String, page: Int, genre: String = "", sort: String = "popular"): List<Show> {
-        val queryParams = "page=$page&type=$type&genre=$genre&network=&language=&sort=$sort&q="
-        val json = fetchWithNonce("load_explore_data", queryParams)
+    private fun fetchExplorePage(type: String, page: Int, genre: String = "", sort: String = "popular", q: String = ""): List<Show> {
+        val encodedQ = URLEncoder.encode(q, "UTF-8")
+        val queryParams = "page=$page&type=$type&genre=$genre&network=&language=&sort=$sort&time=week&q=$encodedQ"
+        val json = fetchAjax("load_explore_data", queryParams)
         if (!json.optBoolean("success")) return emptyList()
         val html = json.optJSONObject("data")?.optString("html").orEmpty()
         if (html.isBlank()) return emptyList()
 
-        return Jsoup.parse(html).select("a[href*=/ver/]").mapNotNull { a ->
-            val id = Regex("""id=(\d+)""").find(a.attr("href"))?.groupValues?.get(1) ?: return@mapNotNull null
-            val title = a.selectFirst("h3")?.text().orEmpty()
+        return Jsoup.parse(html).select("a[href*=/pelicula/], a[href*=/serie/]").mapNotNull { a ->
+            val href = a.attr("href")
+            val id = Regex("""/(?:pelicula|serie)/(\d+)""").find(href)?.groupValues?.get(1) ?: return@mapNotNull null
+            val isTv = href.contains("/serie/") || type == "tv"
+            val rawTitle = a.selectFirst("h2")?.text()?.ifEmpty { a.selectFirst("h3")?.text() }
+                ?: a.attr("title").replace(Regex("""^Ver\s+""", RegexOption.IGNORE_CASE), "").trim()
+            val title = rawTitle.ifEmpty { if (isTv) "Serie $id" else "Película $id" }
             val poster = a.selectFirst("img")?.attr("src")
-            if (type == "tv") {
-                TvShow(id = id, title = title, poster = poster, banner = poster)
+            val rating = a.selectFirst("span.drop-shadow-md, div.rounded-full span")?.text()?.toDoubleOrNull()
+            val released = a.selectFirst("p")?.text()
+
+            if (isTv) {
+                TvShow(id = id, title = title, poster = poster, banner = poster, rating = rating, released = released)
             } else {
-                Movie(id = id, title = title, poster = poster, banner = poster)
+                Movie(id = id, title = title, poster = poster, banner = poster, rating = rating, released = released)
             }
         }
     }
@@ -270,7 +356,15 @@ object CineHaxProvider : Provider {
     }
 
     override suspend fun getMovie(id: String): Movie {
-        val html = get("$baseUrl/ver/?tipo=pelicula&id=$id")
+        val urls = listOf(
+            "$baseUrl/pelicula/$id/",
+            "$baseUrl/ver/?tipo=pelicula&id=$id"
+        )
+        var html = ""
+        for (u in urls) {
+            html = runCatching { get(u, referer = "$baseUrl/") }.getOrDefault("")
+            if (html.isNotBlank()) break
+        }
         val meta = parseWatchPageFromDom(html)
         val tmdb = runCatching { TMDb3.Movies.details(id.toInt(), language = language) }.getOrNull()
         
@@ -288,15 +382,28 @@ object CineHaxProvider : Provider {
     }
 
     override suspend fun getTvShow(id: String): TvShow {
-        val html = get("$baseUrl/ver/?tipo=serie&id=$id")
+        val urls = listOf(
+            "$baseUrl/serie/$id/",
+            "$baseUrl/ver/?tipo=serie&id=$id"
+        )
+        var html = ""
+        for (u in urls) {
+            html = runCatching { get(u, referer = "$baseUrl/") }.getOrDefault("")
+            if (html.isNotBlank()) break
+        }
         val meta = parseWatchPageFromDom(html)
-        // The season chips and every episode link on the page both carry "season=N"; collecting
-        // every distinct N this way is more robust than pinning to one exact CSS structure.
-        val seasonNumbers = Regex("""season=(\d+)""").findAll(html)
+        val seasonNumbers = Regex("""(?:temporada-|season=)(\d+)""").findAll(html)
             .mapNotNull { it.groupValues[1].toIntOrNull() }
             .distinct()
             .sorted()
             .toList()
+            .ifEmpty {
+                Regex("""Temporada\s+(\d+)""", RegexOption.IGNORE_CASE).findAll(html)
+                    .mapNotNull { it.groupValues[1].toIntOrNull() }
+                    .distinct()
+                    .sorted()
+                    .toList()
+            }
             .ifEmpty { listOf(1) }
 
         val tmdb = runCatching { TMDb3.TvSeries.details(id.toInt(), language = language) }.getOrNull()
@@ -318,18 +425,36 @@ object CineHaxProvider : Provider {
     override suspend fun getEpisodesBySeason(seasonId: String): List<Episode> {
         val tvId = seasonId.substringBeforeLast("-")
         val seasonNumber = seasonId.substringAfterLast("-").toIntOrNull() ?: 1
-        val html = get("$baseUrl/ver/?tipo=serie&id=$tvId&season=$seasonNumber&episode=1")
+        val urls = listOf(
+            "$baseUrl/serie/$tvId/temporada-$seasonNumber/episodio-1/",
+            "$baseUrl/serie/$tvId/",
+            "$baseUrl/ver/?tipo=serie&id=$tvId&season=$seasonNumber&episode=1"
+        )
+        var html = ""
+        for (u in urls) {
+            html = runCatching { get(u, referer = "$baseUrl/") }.getOrDefault("")
+            if (html.isNotBlank() && (html.contains("temporada-$seasonNumber") || html.contains("season=$seasonNumber"))) break
+        }
 
-        // Episode entries are the only "season=N&episode=" anchors that contain a thumbnail
-        // <img> - the season-selector chips link to the same URL shape but have no image.
-        return Jsoup.parse(html).select("a[href*=season=$seasonNumber&episode=]:has(img)")
+        return Jsoup.parse(html).select("a[href*=temporada-$seasonNumber/episodio-], a[href*=season=$seasonNumber&episode=]")
             .mapNotNull { a ->
-                val number = Regex("""episode=(\d+)""").find(a.attr("href"))?.groupValues?.get(1)?.toIntOrNull()
+                val href = a.attr("href")
+                val number = Regex("""(?:episodio-|episode=)(\d+)""").find(href)?.groupValues?.get(1)?.toIntOrNull()
                     ?: return@mapNotNull null
+                val isSeasonChip = (a.attr("aria-label").contains("Temporada", ignoreCase = true) || a.text().contains("Temporada", ignoreCase = true))
+                    && a.selectFirst("span") == null && a.text().trim().length <= 4
+                if (isSeasonChip) return@mapNotNull null
+
+                var epTitle = a.text().trim()
+                epTitle = epTitle.replace(Regex("""^E\d+\s*""", RegexOption.IGNORE_CASE), "").trim()
+                if (epTitle.isEmpty() || Regex("""^(?:T\d+|E\d+|Temporada\s*\d+)$""", RegexOption.IGNORE_CASE).matches(epTitle)) {
+                    epTitle = "Episodio $number"
+                }
+
                 Episode(
                     id = "$tvId|$seasonNumber|$number",
                     number = number,
-                    title = "Episodio $number",
+                    title = epTitle,
                     poster = a.selectFirst("img")?.attr("src"),
                     tvShow = TvShow(id = tvId, title = ""),
                     season = Season(id = seasonId, number = seasonNumber),

@@ -719,7 +719,7 @@ object CB01Provider : Provider {
                     }
                 }
 
-                hdServers + sdServers + servers3D
+                (hdServers + sdServers + servers3D).distinctBy { it.src }
             }
             is Video.Type.Episode -> {
                 if (id.contains("#epUrl=")) {
@@ -773,7 +773,7 @@ object CB01Provider : Provider {
                     }.awaitAll().filterNotNull()
                 }
 
-                servers
+                servers.distinctBy { it.src }
             }
         }
     }

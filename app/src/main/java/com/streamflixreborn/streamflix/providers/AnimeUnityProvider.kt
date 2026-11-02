@@ -33,9 +33,12 @@ import org.json.JSONObject
 import com.tanasi.retrofit_jsoup.converter.JsoupConverterFactory
 import java.util.concurrent.TimeUnit
 import com.streamflixreborn.streamflix.utils.UserPreferences
+import android.os.Looper
+import android.util.Log
+import com.streamflixreborn.streamflix.utils.NetworkClient
 
 object AnimeUnityProvider : Provider {
-    private const val DEFAULT_BASE_URL = "https://www.animeunity.to"
+    private const val DEFAULT_BASE_URL = "https://www.animeunity.co"
 
     override val name = "AnimeUnity"
     override val baseUrl: String
@@ -232,9 +235,36 @@ object AnimeUnityProvider : Provider {
     @Volatile
     private var cachedServiceBaseUrl: String? = null
 
+    private fun resolveFinalBaseUrl(startBaseUrl: String): String {
+        if (Looper.myLooper() == Looper.getMainLooper()) return startBaseUrl
+
+        return try {
+            val client = NetworkClient.default.newBuilder()
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+
+            val req = okhttp3.Request.Builder()
+                .url(startBaseUrl)
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val finalUri = resp.request.url
+                val finalBase = finalUri.scheme + "://" + finalUri.host
+                if (finalBase != startBaseUrl.trimEnd('/')) {
+                    UserPreferences.setProviderCustomDomain(name, finalUri.host)
+                }
+                finalBase
+            }
+        } catch (e: Exception) {
+            Log.e("AnimeUnityProvider", "Error resolving final URL: ${e.message}")
+            startBaseUrl
+        }
+    }
+
     private val service: AnimeUnityService
         get() {
-            val current = baseUrl
+            val current = resolveFinalBaseUrl(baseUrl)
 
             val cached = cachedService
             if (

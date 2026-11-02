@@ -61,6 +61,11 @@ Java_com_streamflixreborn_streamflix_utils_Keys_nativeGetUprotDirectKey(JNIEnv *
 }
 
 JNIEXPORT jstring JNICALL
+Java_com_streamflixreborn_streamflix_utils_Keys_nativeGetUprotDirectUserAgent(JNIEnv *env, jobject thiz) {
+    return OBFUSCATE("{{UPROT_DIRECT_USER_AGENT}}").toJString(env);
+}
+
+JNIEXPORT jstring JNICALL
 Java_com_streamflixreborn_streamflix_utils_Keys_nativeGetUprotAesKey(JNIEnv *env, jobject thiz) {
     return OBFUSCATE("{{UPROT_AES_KEY}}").toJString(env);
 }

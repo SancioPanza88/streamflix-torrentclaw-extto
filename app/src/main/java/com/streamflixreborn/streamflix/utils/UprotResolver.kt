@@ -25,6 +25,18 @@ object UprotResolver {
     @Volatile
     private var videoIdToUprotMap = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
 
+    private val resolvedUprotCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+    private const val RESOLVE_CACHE_TTL_MS = 10 * 60 * 1000L // 10 min TTL
+
+    private val apiLock = Any()
+    @Volatile
+    private var lastApiCallTime = 0L
+    private const val MIN_API_INTERVAL_MS = 800L // Minimum delay between Uprot API calls to avoid anti-bot burst shadowban
+
+    @Volatile
+    private var lastDirectRefreshAttemptTime = 0L
+    private const val DIRECT_REFRESH_COOLDOWN_MS = 1 * 60 * 1000L // 1 minute cooldown to avoid spamming remote config
+
     data class Config(
         val version: Int,
         val signKey: String,
@@ -37,6 +49,11 @@ object UprotResolver {
         val skewPrefix: String,
         val userAgent: String,
         val apiBase: String = "",
+        val salt: String = "",
+        val msgFormat: String = "",
+        val directApiBase: String = "",
+        val directKey: String = "",
+        val directUserAgent: String = "",
     )
 
     @Volatile
@@ -55,7 +72,7 @@ object UprotResolver {
      * Supports full URLs (e.g. /msf/..., /mse/..., /msfi/...) and raw IDs.
      * Set [isStayOnline] to true if the Uprot link originated from StayOnline, which uses apiType "msi".
      */
-    fun resolve(urlOrId: String, isStayOnline: Boolean = false): String? {
+    fun resolve(urlOrId: String, isStayOnline: Boolean = false, forcedApiType: String? = null): String? {
         Log.d(TAG, "resolve() called with urlOrId='$urlOrId', isStayOnline=$isStayOnline")
 
         if (urlOrId.contains("/msd/", ignoreCase = true)) {
@@ -70,7 +87,12 @@ object UprotResolver {
             return urlOrId
         }
 
-        val apiType = if (isStayOnline || urlOrId.contains("stayonline.pro", ignoreCase = true) || urlOrId.contains("/msfi/", ignoreCase = true)) {
+        val apiType = forcedApiType ?: if (
+            isStayOnline ||
+            urlOrId.contains("stayonline.pro", ignoreCase = true) ||
+            urlOrId.contains("/msfi/", ignoreCase = true) ||
+            urlOrId.contains("/msf/", ignoreCase = true)
+        ) {
             "msi"
         } else {
             "ms"
@@ -84,8 +106,21 @@ object UprotResolver {
             }
 
         Log.d(TAG, "Extracted uprotId='$uprotId', apiType='$apiType'")
+        val cacheKey = "$uprotId|$apiType"
+        val cached = resolvedUprotCache[cacheKey]
+        if (cached != null) {
+            val (cachedUrl, timestamp) = cached
+            if (System.currentTimeMillis() - timestamp < RESOLVE_CACHE_TTL_MS) {
+                Log.d(TAG, "resolve(): Using cached result for $cacheKey -> $cachedUrl")
+                return cachedUrl
+            } else {
+                resolvedUprotCache.remove(cacheKey)
+            }
+        }
+
         val result = callUprotApi(uprotId, apiType)
         if (result != null) {
+            resolvedUprotCache[cacheKey] = Pair(result, System.currentTimeMillis())
             Log.d(TAG, "resolve() succeeded -> $result")
         } else {
             Log.w(TAG, "resolve() failed to produce a valid video link for uprotId='$uprotId'")
@@ -97,139 +132,284 @@ object UprotResolver {
      * Executes Uprot API resolution with HMAC-SHA256, clock drift handling (MSDEC_TS),
      * and automatic remote payload refresh if needed.
      */
-    fun callUprotApi(uprotId: String, apiType: String = "ms"): String? = try {
-        Log.d(TAG, "callUprotApi() started: uprotId='$uprotId', apiType='$apiType'")
-        var videoId: String? = null
-
-        val defaultApiBase = Keys.getUprotApiBase()
-        var uprotConfig = getConfig()
-
-        for (refreshAttempt in 0..1) {
-            val currentConfig = uprotConfig ?: break
-            if (currentConfig.signKey.isBlank()) break
-
-            val effectiveApiBase = currentConfig.apiBase.ifBlank { defaultApiBase }
-            if (effectiveApiBase.isBlank()) {
-                Log.w(TAG, "Uprot API base URL is blank")
-                break
+    fun callUprotApi(uprotId: String, apiType: String = "ms"): String? = synchronized(apiLock) {
+        val cacheKey = "$uprotId|$apiType"
+        val cached = resolvedUprotCache[cacheKey]
+        if (cached != null) {
+            val (cachedUrl, timestamp) = cached
+            if (System.currentTimeMillis() - timestamp < RESOLVE_CACHE_TTL_MS) {
+                Log.d(TAG, "callUprotApi(): Using cached result for $cacheKey -> $cachedUrl")
+                return@synchronized cachedUrl
+            } else {
+                resolvedUprotCache.remove(cacheKey)
             }
+        }
 
-            var tsSkew = 0L
-            var isTemporaryError = false
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastApiCallTime
+        if (lastApiCallTime > 0L && elapsed < MIN_API_INTERVAL_MS) {
+            val waitTime = MIN_API_INTERVAL_MS - elapsed
+            Log.d(TAG, "callUprotApi(): Throttling request for uprotId='$uprotId', waiting ${waitTime}ms to prevent IP ban...")
+            try {
+                Thread.sleep(waitTime)
+            } catch (_: InterruptedException) {}
+        }
+        lastApiCallTime = System.currentTimeMillis()
 
-            for (attempt in 0..4) {
-                val ts = System.currentTimeMillis() / 1000 + tsSkew
-                val message = "$uprotId|$apiType|$ts"
-                val sig = hmacSHA256(message, currentConfig.signKey)
+        try {
+            Log.d(TAG, "callUprotApi() started: uprotId='$uprotId', apiType='$apiType'")
+            var videoId: String? = null
+            var uprotConfig = getConfig()
 
-                val base = if (effectiveApiBase.contains("?")) {
-                    effectiveApiBase.substringBeforeLast("/") + "/"
-                } else {
-                    effectiveApiBase.trimEnd('/') + "/"
+            // Direct API (attempt with automatic remote refresh if key is expired or server returns error)
+            var directAttempt = 0
+            while (directAttempt < 2 && videoId == null) {
+                directAttempt++
+
+                val directBase = uprotConfig?.directApiBase?.takeIf { it.isNotBlank() } ?: Keys.getUprotDirectApiBase()
+                val directKey = uprotConfig?.directKey?.takeIf { it.isNotBlank() } ?: Keys.getUprotDirectKey()
+                val directUserAgent = Keys.getUprotDirectUserAgent().takeIf { it.isNotBlank() }
+                    ?: uprotConfig?.directUserAgent.orEmpty()
+
+                if (directBase.isBlank() || directKey.isBlank() || directUserAgent.isBlank()) {
+                    Log.d(TAG, "Direct API skipped: directBase, directKey or directUserAgent is blank")
+                    break
                 }
-                val encodedId = java.net.URLEncoder.encode(uprotId, "UTF-8")
-                val apiUrl = "$base${currentConfig.endpoint}?${currentConfig.paramId}=$encodedId&${currentConfig.paramType}=$apiType&${currentConfig.paramTs}=$ts&${currentConfig.paramVer}=${currentConfig.version}&${currentConfig.paramSig}=$sig"
 
-                Log.d(TAG, "Sending dec API request (refreshAttempt=$refreshAttempt, attempt=$attempt, skew=${tsSkew}s)")
-
-                val req = Request.Builder()
-                    .url(apiUrl)
-                    .header("User-Agent", currentConfig.userAgent)
-                    .header("Accept", "application/json, text/plain, */*")
-                    .header("X-Requested-With", "")
+                val endpoint = if (apiType == "msi") "api_msi_dec.php" else "api_ms_dec.php"
+                val directUrl = "$directBase$endpoint?fc=$uprotId&key=$directKey"
+                Log.d(TAG, "Sending Direct API request (attempt=$directAttempt, endpoint='$endpoint', uprotId='$uprotId')")
+                val directReq = Request.Builder()
+                    .url(directUrl)
                     .header("Accept-Language", "it")
+                    .header("Sec-Fetch-Dest", "empty")
+                    .header("Sec-Fetch-Mode", "no-cors")
+                    .header("Sec-Fetch-Site", "none")
+                    .header("User-Agent", directUserAgent)
+                    .header("X-Requested-With", "")
                     .build()
 
-                    val resp = try {
-                        httpClient.newCall(req).execute()
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Dec API network exception on attempt $attempt: ${e.message}")
-                        break
-                    }
+                var isKeyOrAccessDenied = false
+                try {
+                    httpClient.newCall(directReq).execute().use { directResp ->
+                        val code = directResp.code
+                        val body = directResp.body?.string()?.trim().orEmpty()
+                        Log.d(TAG, "Direct API response: HTTP $code, body='$body'")
 
-                    Log.d(TAG, "Dec API response code: ${resp.code}")
+                        val isHtml = body.contains("<")
 
-                    if (!resp.isSuccessful) {
-                        val errorSnippet = resp.body?.string()?.take(200)?.trim().orEmpty()
-                        Log.w(TAG, "Dec API returned HTTP ${resp.code}: $errorSnippet")
-                        break
-                    }
-
-                    val responseText = resp.body?.string()?.trim().orEmpty()
-                    val preview = if (responseText.length > 200) responseText.take(200) + "..." else responseText
-                    Log.d(TAG, "Dec API response received: length=${responseText.length}, body='$preview'")
-
-                    val isClockSkew = attempt < 4 && (
-                        (currentConfig.skewPrefix.isNotBlank() && responseText.startsWith(currentConfig.skewPrefix)) ||
-                        responseText.matches(Regex("""^[A-Z0-9_]+\s+\d+$"""))
-                    )
-                    if (isClockSkew) {
-                        val serverTs = responseText.split(" ").getOrNull(1)?.toLongOrNull()
-                        if (serverTs != null) {
-                            tsSkew = serverTs - System.currentTimeMillis() / 1000
-                            Log.d(TAG, "Clock skew detected. Server timestamp: $serverTs, adjusting skew: ${tsSkew}s. Retrying...")
+                        if (!isHtml) {
+                            if (body.equals("error", ignoreCase = true) ||
+                                body.contains("Error: Access denied.", ignoreCase = true)
+                            ) {
+                                // Exact errors returned when key is incorrect, revoked, or expired:
+                                // - api_msi_dec.php returns "error"
+                                // - api_ms_dec.php returns "Error: Access denied."
+                                isKeyOrAccessDenied = true
+                                Log.w(TAG, "Direct API reported key/auth error: '$body'")
+                            } else if (body.isNotBlank() && !body.equals("not found", ignoreCase = true) && !body.contains(" ")) {
+                                videoId = body
+                                videoIdToUprotMap[body] = Pair(uprotId, apiType)
+                                Log.d(TAG, "Direct API resolved valid videoId: $videoId")
+                            } else {
+                                Log.d(TAG, "Direct API returned non-resolvable plain text (e.g. not found): '$body'")
+                            }
                         } else {
-                            Log.w(TAG, "Received clock skew response but could not parse timestamp: '$responseText'")
+                            // If response contains HTML (e.g. Cloudflare block page, errorCode 1005),
+                            // it is NOT a key/revocation error, so it should not trigger a remote refresh
+                            Log.w(TAG, "Direct API returned HTML page (Cloudflare/block, not a key error): HTTP $code")
                         }
-                        continue
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Direct API network failure: ${e.message}")
+                }
+
+                // If Direct API returned key or access denied error ("error" or "Error: Access denied."):
+                if (videoId == null && directAttempt == 1 && isKeyOrAccessDenied) {
+                    val nowMs = System.currentTimeMillis()
+                    val timeSinceLastRefresh = nowMs - lastDirectRefreshAttemptTime
+                    if (lastDirectRefreshAttemptTime > 0L && timeSinceLastRefresh < DIRECT_REFRESH_COOLDOWN_MS) {
+                        Log.d(TAG, "Direct API key error, but remote refresh cooldown active (${(DIRECT_REFRESH_COOLDOWN_MS - timeSinceLastRefresh)/1000}s remaining); skipping remote download and proceeding to fallback")
+                        break
                     }
 
-                    if (responseText.contains("error code: 1005", ignoreCase = true)) {
-                        isTemporaryError = true
-                        if (attempt < 4) {
-                            val delayMs = 700L + attempt * 300L
-                            Log.d(TAG, "Temporary API error (error code: 1005) detected on attempt $attempt. Retrying in ${delayMs}ms...")
-                            try { Thread.sleep(delayMs) } catch (_: InterruptedException) {}
-                            continue
+                    Log.w(TAG, "Direct API key invalid or access denied, checking remote uprot.enc for updated credentials...")
+                    lastDirectRefreshAttemptTime = nowMs
+                    val refreshed = refreshConfig()
+                    if (refreshed != null) {
+                        val newDirectBase = refreshed.directApiBase.takeIf { it.isNotBlank() } ?: Keys.getUprotDirectApiBase()
+                        val newDirectKey = refreshed.directKey.takeIf { it.isNotBlank() } ?: Keys.getUprotDirectKey()
+                        val newDirectUA = Keys.getUprotDirectUserAgent().takeIf { it.isNotBlank() }
+                            ?: refreshed.directUserAgent.takeIf { it.isNotBlank() }
+                            ?: directUserAgent
+
+                        val hasNewDirectParams = newDirectKey != directKey || newDirectBase != directBase || newDirectUA != directUserAgent
+                        if (hasNewDirectParams) {
+                            Log.d(TAG, "Direct API remote config has updated credentials, retrying direct API...")
+                            uprotConfig = refreshed
                         } else {
-                            Log.w(TAG, "Temporary API error (error code: 1005) persisted after $attempt attempts")
+                            Log.w(TAG, "Remote config direct credentials identical to failed ones; aborting direct retry and falling back")
+                            break
+                        }
+                    } else {
+                        break
+                    }
+                }
+            }
+            // Fallback API (HMAC)
+
+            if (videoId == null) {
+
+                val defaultApiBase = Keys.getUprotApiBase()
+                if (uprotConfig == null) {
+                    uprotConfig = getConfig()
+                }
+
+                for (refreshAttempt in 0..1) {
+                    val currentConfig = uprotConfig ?: break
+                    if (currentConfig.signKey.isBlank()) break
+
+                    val effectiveApiBase = currentConfig.apiBase.ifBlank { defaultApiBase }
+                    if (effectiveApiBase.isBlank()) {
+                        Log.w(TAG, "Uprot API base URL is blank")
+                        break
+                    }
+
+                    var tsSkew = 0L
+                    var isTemporaryError = false
+
+                    for (attempt in 0..4) {
+                        val ts = System.currentTimeMillis() / 1000 + tsSkew
+                        val message = if (currentConfig.msgFormat.isNotBlank()) {
+                            currentConfig.msgFormat
+                                .replace("{id_rev}", uprotId.reversed())
+                                .replace("{id}", uprotId)
+                                .replace("{ts_rev}", ts.toString().reversed())
+                                .replace("{ts}", ts.toString())
+                                .replace("{type}", apiType)
+                                .replace("{len}", uprotId.length.toString())
+                                .replace("{salt}", currentConfig.salt)
+                        } else if (currentConfig.salt.isNotBlank()) {
+                            "${ts.toString().reversed()}_${uprotId.reversed()}_${apiType}_${uprotId.length}_${currentConfig.salt}"
+                        } else {
+                            "$uprotId|$apiType|$ts"
+                        }
+                        val sig = hmacSHA256(message, currentConfig.signKey)
+
+                        val base = if (effectiveApiBase.contains("?")) {
+                            effectiveApiBase.substringBeforeLast("/") + "/"
+                        } else {
+                            effectiveApiBase.trimEnd('/') + "/"
+                        }
+                        val encodedId = java.net.URLEncoder.encode(uprotId, "UTF-8")
+                        val apiUrl = "$base${currentConfig.endpoint}?${currentConfig.paramId}=$encodedId&${currentConfig.paramType}=$apiType&${currentConfig.paramTs}=$ts&${currentConfig.paramVer}=${currentConfig.version}&${currentConfig.paramSig}=$sig"
+
+                        Log.d(TAG, "Sending dec API request (refreshAttempt=$refreshAttempt, attempt=$attempt, skew=${tsSkew}s)")
+
+                        val req = Request.Builder()
+                            .url(apiUrl)
+                            .header("User-Agent", currentConfig.userAgent)
+                            .header("Accept", "application/json, text/plain, */*")
+                            .header("X-Requested-With", "")
+                            .header("Accept-Language", "it")
+                            .build()
+
+                        val resp = try {
+                            httpClient.newCall(req).execute()
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Dec API network exception on attempt $attempt: ${e.message}")
+                            break
+                        }
+
+                        Log.d(TAG, "Dec API response code: ${resp.code}")
+
+                        if (!resp.isSuccessful) {
+                            val errorSnippet = resp.body?.string()?.take(200)?.trim().orEmpty()
+                            Log.w(TAG, "Dec API returned HTTP ${resp.code}: $errorSnippet")
+                            break
+                        }
+
+                        val responseText = resp.body?.string()?.trim().orEmpty()
+                        val preview = if (responseText.length > 200) responseText.take(200) + "..." else responseText
+                        Log.d(TAG, "Dec API response received: length=${responseText.length}, body='$preview'")
+
+                        val isClockSkew = attempt < 4 && (
+                            (currentConfig.skewPrefix.isNotBlank() && responseText.startsWith(currentConfig.skewPrefix)) ||
+                            responseText.matches(Regex("""^[A-Z0-9_]+\s+\d+$"""))
+                        )
+                        if (isClockSkew) {
+                            val serverTs = responseText.split(" ").getOrNull(1)?.toLongOrNull()
+                            if (serverTs != null) {
+                                tsSkew = serverTs - System.currentTimeMillis() / 1000
+                                Log.d(TAG, "Clock skew detected. Server timestamp: $serverTs, adjusting skew: ${tsSkew}s. Retrying...")
+                            } else {
+                                Log.w(TAG, "Received clock skew response but could not parse timestamp: '$responseText'")
+                            }
+                            continue
+                        }
+
+                        if (responseText.contains("error code: 1005", ignoreCase = true)) {
+                            isTemporaryError = true
+                            if (attempt < 4) {
+                                val delayMs = 700L + attempt * 300L
+                                Log.d(TAG, "Temporary API error (error code: 1005) detected on attempt $attempt. Retrying in ${delayMs}ms...")
+                                try { Thread.sleep(delayMs) } catch (_: InterruptedException) {}
+                                continue
+                            } else {
+                                Log.w(TAG, "Temporary API error (error code: 1005) persisted after $attempt attempts")
+                                break
+                            }
+                        }
+
+                        if (responseText.isNotBlank() && !responseText.contains("<") && !responseText.contains(" ")) {
+                            videoId = responseText
+                            videoIdToUprotMap[responseText] = Pair(uprotId, apiType)
+                            Log.d(TAG, "Extracted valid videoId: $videoId")
+                        } else {
+                            Log.w(TAG, "Response text is not a valid videoId: '$preview'")
+                        }
+                        break
+                    }
+
+                    if (videoId != null) break
+
+                    if (isTemporaryError) {
+                        Log.d(TAG, "Temporary error (error code: 1005) occurred; skipping remote config refresh")
+                        break
+                    }
+
+                    if (refreshAttempt == 0) {
+                        Log.d(TAG, "Initial dec attempt failed; triggering remote config refresh...")
+                        val refreshed = refreshConfig()
+                        if (refreshed != null && (refreshed.version != currentConfig.version || refreshed.signKey != currentConfig.signKey)) {
+                            Log.d(TAG, "Remote config updated with new parameters, retrying dec API...")
+                            uprotConfig = refreshed
+                        } else {
+                            Log.w(TAG, "Remote config was not updated or identical to current, aborting retry")
                             break
                         }
                     }
-
-                    if (responseText.isNotBlank() && !responseText.contains("<") && !responseText.contains(" ")) {
-                        videoId = responseText
-                        videoIdToUprotMap[responseText] = Pair(uprotId, apiType)
-                        Log.d(TAG, "Extracted valid videoId: $videoId")
-                    } else {
-                        Log.w(TAG, "Response text is not a valid videoId: '$preview'")
-                    }
-                    break
-                }
-
-                if (videoId != null) break
-
-                if (isTemporaryError) {
-                    Log.d(TAG, "Temporary error (error code: 1005) occurred; skipping remote config refresh")
-                    break
-                }
-
-                if (refreshAttempt == 0) {
-                    Log.d(TAG, "Initial dec attempt failed; triggering remote config refresh...")
-                    val refreshed = refreshConfig()
-                    if (refreshed != null && (refreshed.version != currentConfig.version || refreshed.signKey != currentConfig.signKey)) {
-                        Log.d(TAG, "Remote config updated with new parameters, retrying dec API...")
-                        uprotConfig = refreshed
-                    } else {
-                        Log.w(TAG, "Remote config was not updated or identical to current, aborting retry")
-                        break
-                    }
                 }
             }
 
-        videoId?.let { id ->
-            val embedBase = getMaxstreamEmbedBase()
-            if (!embedBase.isNullOrBlank()) {
-                val base = if (embedBase.endsWith("/")) embedBase else "$embedBase/"
-                "$base$id"
-            } else {
-                Log.w(TAG, "Cannot format Maxstream URL for videoId='$id': embedBase is not available (remote fetch failed and no local cache)")
-                null
+            val finalUrl = videoId?.let { id ->
+                val embedBase = getMaxstreamEmbedBase()
+                if (!embedBase.isNullOrBlank()) {
+                    val base = if (embedBase.endsWith("/")) embedBase else "$embedBase/"
+                    "$base$id"
+                } else {
+                    Log.w(TAG, "Cannot format Maxstream URL for videoId='$id': embedBase is not available (remote fetch failed and no local cache)")
+                    null
+                }
             }
+            if (finalUrl != null) {
+                resolvedUprotCache[cacheKey] = Pair(finalUrl, System.currentTimeMillis())
+            }
+            finalUrl
+        } catch (e: Exception) {
+            Log.e(TAG, "Error resolving Uprot API: ${e.message}", e)
+            null
         }
-    } catch (e: Exception) {
-        Log.e(TAG, "Error resolving Uprot API: ${e.message}", e)
-        null
     }
 
     private fun hmacSHA256(message: String, key: String): String {
@@ -365,6 +545,11 @@ object UprotResolver {
             val skewPrefix = json.optString("skewPrefix", "")
             val userAgent = json.optString("userAgent", "").trim()
             val apiBase = json.optString("apiBase", "").trim()
+            val salt = json.optString("salt", "").trim()
+            val msgFormat = json.optString("msgFormat", "").trim()
+            val directApiBase = json.optString("directApiBase", "").trim()
+            val directKey = json.optString("directKey", "").trim()
+            val directUserAgent = json.optString("directUserAgent", "").trim()
 
             if (version > 0 &&
                 signKey.isNotBlank() &&
@@ -388,6 +573,11 @@ object UprotResolver {
                     skewPrefix = skewPrefix,
                     userAgent = userAgent,
                     apiBase = apiBase,
+                    salt = salt,
+                    msgFormat = msgFormat,
+                    directApiBase = directApiBase,
+                    directKey = directKey,
+                    directUserAgent = directUserAgent,
                 )
             } else {
                 null
@@ -459,11 +649,16 @@ object UprotResolver {
                     "https://$raw"
                 }
                 val normalizedUrl = if (fullUrl.endsWith("/")) fullUrl else "$fullUrl/"
+                val oldBase = cachedMaxstreamEmbedBase ?: runCatching { UserPreferences.maxstreamEmbedBase }.getOrNull()
                 cachedMaxstreamEmbedBase = normalizedUrl
-                runCatching {
-                    UserPreferences.maxstreamEmbedBase = normalizedUrl
+                if (oldBase != normalizedUrl) {
+                    runCatching {
+                        UserPreferences.maxstreamEmbedBase = normalizedUrl
+                    }
+                    Log.d(TAG, "Remote Maxstream embed base updated: $normalizedUrl")
+                } else {
+                    Log.d(TAG, "Remote Maxstream embed base unchanged: $normalizedUrl")
                 }
-                Log.d(TAG, "Remote Maxstream embed base updated: $normalizedUrl")
                 normalizedUrl
             } else {
                 Log.w(TAG, "Remote Maxstream embed config JSON did not contain 'url': '$responseBody'")
@@ -480,6 +675,19 @@ object UprotResolver {
      * (often caused by an outdated user-agent producing a fake honeypot video ID).
      * Refreshes uprot.enc from remote and re-resolves the uprot ID with the new user-agent/config.
      */
+    fun invalidateCacheByVideoId(videoId: String) {
+        val mapping = videoIdToUprotMap[videoId]
+        if (mapping != null) {
+            val (uprotId, apiType) = mapping
+            resolvedUprotCache.remove("$uprotId|$apiType")
+            Log.d(TAG, "invalidateCacheByVideoId(): Invalidate cache for $uprotId|$apiType (videoId=$videoId)")
+        }
+    }
+
+    /**
+     * Called when Maxstream indicates the video was expired or deleted.
+     * Refreshes uprot.enc from remote and re-resolves the uprot ID with the new user-agent/config.
+     */
     fun reResolveOnExpired(videoId: String): String? {
         Log.w(TAG, "reResolveOnExpired() triggered for videoId='$videoId'")
         val refreshed = refreshConfig()
@@ -490,16 +698,21 @@ object UprotResolver {
             Log.w(TAG, "reResolveOnExpired(): videoId '$videoId' not found in cache map")
             return null
         }
+        resolvedUprotCache.remove("$uprotId|$apiType")
+
         val newUrl = callUprotApi(uprotId, apiType)
         if (newUrl.isNullOrBlank()) {
             Log.w(TAG, "reResolveOnExpired(): Re-resolution produced null or empty URL")
+            resolvedUprotCache.remove("$uprotId|$apiType")
             return null
         }
         val newVideoId = newUrl.substringBefore("?").trimEnd('/').substringAfterLast('/')
         if (newVideoId == videoId) {
             Log.w(TAG, "reResolveOnExpired(): Re-resolution produced same videoId ('$newVideoId')")
+            resolvedUprotCache.remove("$uprotId|$apiType")
             return null
         }
+        resolvedUprotCache["$uprotId|$apiType"] = Pair(newUrl, System.currentTimeMillis())
         Log.i(TAG, "reResolveOnExpired() succeeded -> $newUrl")
         return newUrl
     }

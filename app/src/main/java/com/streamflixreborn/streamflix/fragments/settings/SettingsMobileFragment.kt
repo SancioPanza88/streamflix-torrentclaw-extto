@@ -911,7 +911,7 @@ class SettingsMobileFragment : PreferenceFragmentCompat() {
             "KinoGer" -> "https://kinoger.beer/"
             "Einschalten" -> "https://einschalten.in"
             "Kellerkino" -> "https://www.kellerkino.com/"
-            "AnimeUnity" -> "https://www.animeunity.to"
+            "AnimeUnity" -> "https://www.animeunity.co"
             else -> null
         }
     }
