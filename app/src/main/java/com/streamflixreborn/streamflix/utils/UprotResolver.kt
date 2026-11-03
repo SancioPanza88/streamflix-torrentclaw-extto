@@ -205,7 +205,16 @@ object UprotResolver {
                 }
 
                 val endpoint = if (apiType == "msi") "api_msi_dec.php" else "api_ms_dec.php"
-                val directUrl = "$directBase$endpoint?fc=$uprotId&key=$directKey"
+                val directUrl = if (directBase.contains("{url}")) {
+                    val target = "${Keys.getUprotDirectApiBase()}$endpoint?fc=$uprotId&key=$directKey"
+                    directBase.replace("{url}", java.net.URLEncoder.encode(target, "UTF-8"))
+                } else if (directBase.contains("?url=") || directBase.endsWith("=")) {
+                    val target = "${Keys.getUprotDirectApiBase()}$endpoint?fc=$uprotId&key=$directKey"
+                    "$directBase${java.net.URLEncoder.encode(target, "UTF-8")}"
+                } else {
+                    val base = if (directBase.endsWith("/")) directBase else "$directBase/"
+                    "$base$endpoint?fc=$uprotId&key=$directKey"
+                }
                 Log.d(TAG, "Sending Direct API request (attempt=$directAttempt, endpoint='$endpoint', uprotId='$uprotId')")
                 val directReq = Request.Builder()
                     .url(directUrl)
@@ -236,7 +245,7 @@ object UprotResolver {
                                 isKeyOrAccessDenied = true
                                 Log.w(TAG, "Direct API reported key/auth error: '$body'")
                             } else if (uprotConfig?.isBlockedVideoId(body) == true) {
-                                Log.w(TAG, "Direct API returned blacklisted/honeypot videoId='$body'! Rejecting and forcing fallback to Veezie API")
+                                Log.w(TAG, "Direct API returned blacklisted/honeypot videoId='$body'! Rejecting and forcing fallback to Fallback API")
                                 break
                             } else if (body.isNotBlank() && !body.equals("not found", ignoreCase = true) && !body.contains(" ")) {
                                 videoId = body
@@ -445,37 +454,77 @@ object UprotResolver {
             try {
                 var format = config.msgFormat
 
-                // 1. Conditional operator: [if:ts%A<B then truePart else falsePart]
-                val condRegex = Regex("""\[if:ts%(\d+)<(\d+)\s+then\s+(.*?)\s+else\s+(.*?)\]""")
-                format = condRegex.replace(format) { match ->
-                    val mod = match.groupValues[1].toLongOrNull() ?: 1L
-                    val limit = match.groupValues[2].toLongOrNull() ?: 0L
-                    val truePart = match.groupValues[3]
-                    val falsePart = match.groupValues[4]
-                    if (ts % mod < limit) truePart else falsePart
-                }
-
-                // 2. Inner HMAC slice: {inner:start:len} or {inner}
-                if (format.contains("{inner")) {
-                    val innerHash = hmacSHA256(config.signKey, apiType)
-                    val innerSliceRegex = Regex("""\{inner:(\d+):(\d+)\}""")
-                    format = innerSliceRegex.replace(format) { match ->
-                        val start = match.groupValues[1].toIntOrNull() ?: 0
-                        val len = match.groupValues[2].toIntOrNull() ?: innerHash.length
-                        val end = (start + len).coerceAtMost(innerHash.length)
-                        if (start < innerHash.length) innerHash.substring(start, end) else ""
+                // 1. Generic Slices: {var:start:len} or {var:start} (e.g. key, inner, id, id_rev, ts, ts_rev)
+                val sliceRegex = Regex("""\{(key|inner|id|id_rev|ts|ts_rev):(\d+)(?::(\d+))?\}""")
+                format = sliceRegex.replace(format) { match ->
+                    val varName = match.groupValues[1]
+                    val start = match.groupValues[2].toIntOrNull() ?: 0
+                    val lenArg = match.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull()
+                    val sourceStr = when (varName) {
+                        "key" -> config.signKey
+                        "inner" -> hmacSHA256(config.signKey, apiType)
+                        "id" -> uprotId
+                        "id_rev" -> uprotId.reversed()
+                        "ts" -> ts.toString()
+                        "ts_rev" -> ts.toString().reversed()
+                        else -> ""
                     }
-                    format = format.replace("{inner}", innerHash)
+                    val end = if (lenArg != null) (start + lenArg).coerceAtMost(sourceStr.length) else sourceStr.length
+                    if (start < sourceStr.length) sourceStr.substring(start, end) else ""
                 }
 
-                // 3. Modulus operator: {ts%A}
-                val modRegex = Regex("""\{ts%(\d+)\}""")
-                format = modRegex.replace(format) { match ->
-                    val mod = match.groupValues[1].toLongOrNull() ?: 1L
-                    (ts % mod).toString()
+                // 2. Inner HMAC slice shorthand: {inner}
+                if (format.contains("{inner}")) {
+                    format = format.replace("{inner}", hmacSHA256(config.signKey, apiType))
                 }
 
-                // 4. Standard variables
+                // 3. Modulo and Arithmetic: {var%mod}, {var/div}, {var+add}, {var-sub}
+                val mathRegex = Regex("""\{(ts|len)([%/\+\-])(\d+)\}""")
+                format = mathRegex.replace(format) { match ->
+                    val varName = match.groupValues[1]
+                    val op = match.groupValues[2]
+                    val operand = match.groupValues[3].toLongOrNull() ?: 1L
+                    val baseVal = if (varName == "ts") ts else uprotId.length.toLong()
+                    val res = when (op) {
+                        "%" -> if (operand != 0L) baseVal % operand else 0L
+                        "/" -> if (operand != 0L) baseVal / operand else 0L
+                        "+" -> baseVal + operand
+                        "-" -> baseVal - operand
+                        else -> baseVal
+                    }
+                    res.toString()
+                }
+
+                // 4. Universal Conditional Operator:
+                // [if: <left> <op> <right> then <truePart> else <falsePart>]
+                // Supports left: ts%A, len%A, ts/A, len/A, ts, len, or raw numbers
+                // Supports op: ==, !=, <=, >=, <, >
+                val condRegex = Regex("""\[if:\s*(\w+(?:[%/\+\-]\d+)?)\s*(==|!=|<=|>=|<|>)\s*(\d+)\s+then\s+(.*?)\s+else\s+(.*?)\]""")
+                while (format.contains("[if:")) {
+                    val prev = format
+                    format = condRegex.replace(format) { match ->
+                        val leftExpr = match.groupValues[1]
+                        val op = match.groupValues[2]
+                        val rightVal = match.groupValues[3].toLongOrNull() ?: 0L
+                        val truePart = match.groupValues[4]
+                        val falsePart = match.groupValues[5]
+
+                        val leftVal = evaluateCondOperand(leftExpr, ts, uprotId.length.toLong())
+                        val conditionMet = when (op) {
+                            "==" -> leftVal == rightVal
+                            "!=" -> leftVal != rightVal
+                            "<=" -> leftVal <= rightVal
+                            ">=" -> leftVal >= rightVal
+                            "<" -> leftVal < rightVal
+                            ">" -> leftVal > rightVal
+                            else -> false
+                        }
+                        if (conditionMet) truePart else falsePart
+                    }
+                    if (format == prev) break
+                }
+
+                // 5. Standard variables
                 val msg = format
                     .replace("{id_rev}", uprotId.reversed())
                     .replace("{id}", uprotId)
@@ -494,22 +543,45 @@ object UprotResolver {
         return buildDefaultSignature(config, uprotId, apiType, ts)
     }
 
-    private fun buildDefaultSignature(config: Config, uprotId: String, apiType: String, ts: Long): String {
-        return if (config.version >= 27) {
-            val inner = hmacSHA256(config.signKey, apiType)
-            val msg = if (ts % 6L < 5L) {
-                inner.substring(3, 10) + "+:" + uprotId.length + "+:" + uprotId.reversed()
-            } else {
-                inner.substring(16, 21) + "|-" + uprotId.length + "|-" + (ts % 172L)
+    private fun evaluateCondOperand(expr: String, ts: Long, len: Long): Long {
+        return when {
+            expr.contains("%") -> {
+                val parts = expr.split("%")
+                val base = if (parts[0] == "ts") ts else len
+                val mod = parts.getOrNull(1)?.toLongOrNull() ?: 1L
+                if (mod != 0L) base % mod else 0L
             }
-            hmacSHA256(msg, config.signKey)
-        } else if (config.salt.isNotBlank()) {
-            val msg = "${ts.toString().reversed()}_${uprotId.reversed()}_${apiType}_${uprotId.length}_${config.salt}"
-            hmacSHA256(msg, config.signKey)
-        } else {
-            val msg = "$uprotId|$apiType|$ts"
-            hmacSHA256(msg, config.signKey)
+            expr.contains("/") -> {
+                val parts = expr.split("/")
+                val base = if (parts[0] == "ts") ts else len
+                val div = parts.getOrNull(1)?.toLongOrNull() ?: 1L
+                if (div != 0L) base / div else 0L
+            }
+            expr.contains("+") -> {
+                val parts = expr.split("+")
+                val base = if (parts[0] == "ts") ts else len
+                val add = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+                base + add
+            }
+            expr.contains("-") -> {
+                val parts = expr.split("-")
+                val base = if (parts[0] == "ts") ts else len
+                val sub = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+                base - sub
+            }
+            expr == "ts" -> ts
+            expr == "len" -> len
+            else -> expr.toLongOrNull() ?: 0L
         }
+    }
+
+    private fun buildDefaultSignature(config: Config, uprotId: String, apiType: String, ts: Long): String {
+        val msg = if (config.salt.isNotBlank()) {
+            "${ts.toString().reversed()}_${uprotId.reversed()}_${apiType}_${uprotId.length}_${config.salt}"
+        } else {
+            "$uprotId|$apiType|$ts"
+        }
+        return hmacSHA256(msg, config.signKey)
     }
 
     private fun hmacSHA256(message: String, key: String): String {
