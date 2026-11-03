@@ -10,6 +10,7 @@ import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import java.security.MessageDigest
 
 object UprotResolver {
 
@@ -60,6 +61,9 @@ object UprotResolver {
         val directEnabled: Boolean = true,
         val fallbackEnabled: Boolean = true,
         val blockedIds: List<String> = emptyList(),
+        val urlPattern: String = "",
+        val httpMethod: String = "GET",
+        val customHeaders: Map<String, String> = emptyMap(),
     ) {
         fun isBlockedVideoId(id: String?): Boolean {
             if (id.isNullOrBlank()) return false
@@ -331,17 +335,44 @@ object UprotResolver {
                             effectiveApiBase.trimEnd('/') + "/"
                         }
                         val encodedId = java.net.URLEncoder.encode(uprotId, "UTF-8")
-                        val apiUrl = "$base${currentConfig.endpoint}?${currentConfig.paramId}=$encodedId&${currentConfig.paramType}=$apiType&${currentConfig.paramTs}=$ts&${currentConfig.paramVer}=${currentConfig.version}&${currentConfig.paramSig}=$sig"
+                        val apiUrl = if (currentConfig.urlPattern.isNotBlank()) {
+                            currentConfig.urlPattern
+                                .replace("{base}", base)
+                                .replace("{endpoint}", currentConfig.endpoint)
+                                .replace("{pId}", currentConfig.paramId)
+                                .replace("{pType}", currentConfig.paramType)
+                                .replace("{pTs}", currentConfig.paramTs)
+                                .replace("{pVer}", currentConfig.paramVer)
+                                .replace("{pSig}", currentConfig.paramSig)
+                                .replace("{id}", encodedId)
+                                .replace("{id_raw}", uprotId)
+                                .replace("{type}", apiType)
+                                .replace("{ts}", ts.toString())
+                                .replace("{ver}", currentConfig.version.toString())
+                                .replace("{sig}", sig)
+                        } else {
+                            "$base${currentConfig.endpoint}?${currentConfig.paramId}=$encodedId&${currentConfig.paramType}=$apiType&${currentConfig.paramTs}=$ts&${currentConfig.paramVer}=${currentConfig.version}&${currentConfig.paramSig}=$sig"
+                        }
 
                         Log.d(TAG, "Sending dec API request (refreshAttempt=$refreshAttempt, attempt=$attempt, skew=${tsSkew}s)")
 
-                        val req = Request.Builder()
+                        val reqBuilder = Request.Builder()
                             .url(apiUrl)
                             .header("User-Agent", currentConfig.userAgent)
                             .header("Accept", "application/json, text/plain, */*")
                             .header("X-Requested-With", "")
                             .header("Accept-Language", "it")
-                            .build()
+
+                        for ((headerName, headerVal) in currentConfig.customHeaders) {
+                            reqBuilder.header(headerName, headerVal)
+                        }
+
+                        if (currentConfig.httpMethod.equals("POST", ignoreCase = true)) {
+                            reqBuilder.post(okhttp3.RequestBody.create(null, ByteArray(0)))
+                        } else {
+                            reqBuilder.get()
+                        }
+                        val req = reqBuilder.build()
 
                         val resp = try {
                             httpClient.newCall(req).execute()
@@ -454,87 +485,118 @@ object UprotResolver {
             try {
                 var format = config.msgFormat
 
-                // 1. Generic Slices: {var:start:len} or {var:start} (e.g. key, inner, id, id_rev, ts, ts_rev)
-                val sliceRegex = Regex("""\{(key|inner|id|id_rev|ts|ts_rev):(\d+)(?::(\d+))?\}""")
-                format = sliceRegex.replace(format) { match ->
-                    val varName = match.groupValues[1]
-                    val start = match.groupValues[2].toIntOrNull() ?: 0
-                    val lenArg = match.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull()
-                    val sourceStr = when (varName) {
-                        "key" -> config.signKey
-                        "inner" -> hmacSHA256(config.signKey, apiType)
-                        "id" -> uprotId
-                        "id_rev" -> uprotId.reversed()
-                        "ts" -> ts.toString()
-                        "ts_rev" -> ts.toString().reversed()
-                        else -> ""
-                    }
-                    val end = if (lenArg != null) (start + lenArg).coerceAtMost(sourceStr.length) else sourceStr.length
-                    if (start < sourceStr.length) sourceStr.substring(start, end) else ""
+                val varsMap = mutableMapOf<String, String>(
+                    "key" to config.signKey,
+                    "id" to uprotId,
+                    "id_rev" to uprotId.reversed(),
+                    "ts" to ts.toString(),
+                    "ts_rev" to ts.toString().reversed(),
+                    "type" to apiType,
+                    "len" to uprotId.length.toString(),
+                    "salt" to config.salt
+                )
+
+                // Lazy cached helpers for legacy formulas
+                val innerVal by lazy { hmacSHA256(apiType, config.signKey) }
+                val innerIdVal by lazy { hmacSHA256(uprotId, config.signKey) }
+
+                fun resolveVar(name: String): String = when (name) {
+                    "inner" -> innerVal
+                    "inner_id" -> innerIdVal
+                    else -> varsMap[name] ?: name
                 }
 
-                // 2. Inner HMAC slice shorthand: {inner}
-                if (format.contains("{inner}")) {
-                    format = format.replace("{inner}", hmacSHA256(config.signKey, apiType))
-                }
-
-                // 3. Modulo and Arithmetic: {var%mod}, {var/div}, {var+add}, {var-sub}
-                val mathRegex = Regex("""\{(ts|len)([%/\+\-])(\d+)\}""")
-                format = mathRegex.replace(format) { match ->
-                    val varName = match.groupValues[1]
-                    val op = match.groupValues[2]
-                    val operand = match.groupValues[3].toLongOrNull() ?: 1L
-                    val baseVal = if (varName == "ts") ts else uprotId.length.toLong()
-                    val res = when (op) {
-                        "%" -> if (operand != 0L) baseVal % operand else 0L
-                        "/" -> if (operand != 0L) baseVal / operand else 0L
-                        "+" -> baseVal + operand
-                        "-" -> baseVal - operand
-                        else -> baseVal
-                    }
-                    res.toString()
-                }
-
-                // 4. Universal Conditional Operator:
-                // [if: <left> <op> <right> then <truePart> else <falsePart>]
-                // Supports left: ts%A, len%A, ts/A, len/A, ts, len, or raw numbers
-                // Supports op: ==, !=, <=, >=, <, >
-                val condRegex = Regex("""\[if:\s*(\w+(?:[%/\+\-]\d+)?)\s*(==|!=|<=|>=|<|>)\s*(\d+)\s+then\s+(.*?)\s+else\s+(.*?)\]""")
-                while (format.contains("[if:")) {
+                // Multi-pass expression evaluator (up to 20 passes to resolve nested constructs)
+                for (pass in 0 until 20) {
                     val prev = format
-                    format = condRegex.replace(format) { match ->
-                        val leftExpr = match.groupValues[1]
+
+                    // 1. Generic Hash Functions: {md5:...}, {sha256:...}, {hmac:...:...}
+                    format = Regex("""\{md5:([^{}:]+)\}""").replace(format) { match ->
+                        md5(resolveVar(match.groupValues[1]))
+                    }
+                    format = Regex("""\{sha256:([^{}:]+)\}""").replace(format) { match ->
+                        sha256(resolveVar(match.groupValues[1]))
+                    }
+                    format = Regex("""\{hmac:([^{}:]+):([^{}:]+)\}""").replace(format) { match ->
+                        val mVal = resolveVar(match.groupValues[1])
+                        val kVal = resolveVar(match.groupValues[2])
+                        hmacSHA256(mVal, kVal)
+                    }
+
+                    // 2. String Filters: {rev:...}, {upper:...}, {lower:...}, {b64:...}, {len:...}
+                    format = Regex("""\{rev:([^{}:]+)\}""").replace(format) { match ->
+                        resolveVar(match.groupValues[1]).reversed()
+                    }
+                    format = Regex("""\{upper:([^{}:]+)\}""").replace(format) { match ->
+                        resolveVar(match.groupValues[1]).uppercase()
+                    }
+                    format = Regex("""\{lower:([^{}:]+)\}""").replace(format) { match ->
+                        resolveVar(match.groupValues[1]).lowercase()
+                    }
+                    format = Regex("""\{b64:([^{}:]+)\}""").replace(format) { match ->
+                        Base64.encodeToString(resolveVar(match.groupValues[1]).toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                    }
+                    format = Regex("""\{len:([^{}:]+)\}""").replace(format) { match ->
+                        resolveVar(match.groupValues[1]).length.toString()
+                    }
+
+                    // 3. Generic Slices: {var:start:len} or {var:start}
+                    format = Regex("""\{([a-zA-Z0-9_]+):(\d+)(?::(\d+))?\}""").replace(format) { match ->
+                        val vName = match.groupValues[1]
+                        val start = match.groupValues[2].toIntOrNull() ?: 0
+                        val lenArg = match.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull()
+                        val sourceStr = resolveVar(vName)
+                        val end = if (lenArg != null) (start + lenArg).coerceAtMost(sourceStr.length) else sourceStr.length
+                        if (start < sourceStr.length) sourceStr.substring(start, end) else ""
+                    }
+
+                    // 4. Modulo and Arithmetic: {var%mod}, {var/div}, {var+add}, {var-sub}, {var*mul}, {var^xor}
+                    format = Regex("""\{([a-zA-Z0-9_]+)([%/\+\-\*\^])(\d+)\}""").replace(format) { match ->
+                        val vName = match.groupValues[1]
                         val op = match.groupValues[2]
-                        val rightVal = match.groupValues[3].toLongOrNull() ?: 0L
+                        val operand = match.groupValues[3].toLongOrNull() ?: 1L
+                        val baseVal = when (vName) {
+                            "ts" -> ts
+                            "len" -> uprotId.length.toLong()
+                            else -> resolveVar(vName).toLongOrNull() ?: 0L
+                        }
+                        val res = when (op) {
+                            "%" -> if (operand != 0L) baseVal % operand else 0L
+                            "/" -> if (operand != 0L) baseVal / operand else 0L
+                            "+" -> baseVal + operand
+                            "-" -> baseVal - operand
+                            "*" -> baseVal * operand
+                            "^" -> baseVal xor operand
+                            else -> baseVal
+                        }
+                        res.toString()
+                    }
+
+                    // 5. Universal Conditional Operator:
+                    // [if: <left> <op> <right> then <truePart> else <falsePart>]
+                    val condRegex = Regex("""\[if:\s*([a-zA-Z0-9_:%/\+\-\*\^]+)\s*(==|!=|<=|>=|<|>)\s*([a-zA-Z0-9_:%/\+\-\*\^]+)\s+then\s+([^\[\]]+?)\s+else\s+([^\[\]]+?)\]""")
+                    format = condRegex.replace(format) { match ->
+                        val leftExpr = match.groupValues[1].trim()
+                        val op = match.groupValues[2].trim()
+                        val rightExpr = match.groupValues[3].trim()
                         val truePart = match.groupValues[4]
                         val falsePart = match.groupValues[5]
 
-                        val leftVal = evaluateCondOperand(leftExpr, ts, uprotId.length.toLong())
-                        val conditionMet = when (op) {
-                            "==" -> leftVal == rightVal
-                            "!=" -> leftVal != rightVal
-                            "<=" -> leftVal <= rightVal
-                            ">=" -> leftVal >= rightVal
-                            "<" -> leftVal < rightVal
-                            ">" -> leftVal > rightVal
-                            else -> false
-                        }
-                        if (conditionMet) truePart else falsePart
+                        val isConditionMet = evaluateCondition(leftExpr, op, rightExpr, ts, uprotId, ::resolveVar)
+                        if (isConditionMet) truePart else falsePart
                     }
+
+                    // 6. Direct variable replacements
+                    for ((k, v) in varsMap) {
+                        format = format.replace("{$k}", v)
+                    }
+                    if (format.contains("{inner}")) format = format.replace("{inner}", innerVal)
+                    if (format.contains("{inner_id}")) format = format.replace("{inner_id}", innerIdVal)
+
                     if (format == prev) break
                 }
 
-                // 5. Standard variables
-                val msg = format
-                    .replace("{id_rev}", uprotId.reversed())
-                    .replace("{id}", uprotId)
-                    .replace("{ts_rev}", ts.toString().reversed())
-                    .replace("{ts}", ts.toString())
-                    .replace("{type}", apiType)
-                    .replace("{len}", uprotId.length.toString())
-                    .replace("{salt}", config.salt)
-
-                return hmacSHA256(msg, config.signKey)
+                return hmacSHA256(format, config.signKey)
             } catch (e: Exception) {
                 Log.w(TAG, "buildApiSignature(): Dynamic format evaluation failed, falling back to default: ${e.message}")
             }
@@ -543,36 +605,82 @@ object UprotResolver {
         return buildDefaultSignature(config, uprotId, apiType, ts)
     }
 
-    private fun evaluateCondOperand(expr: String, ts: Long, len: Long): Long {
-        return when {
-            expr.contains("%") -> {
-                val parts = expr.split("%")
-                val base = if (parts[0] == "ts") ts else len
-                val mod = parts.getOrNull(1)?.toLongOrNull() ?: 1L
-                if (mod != 0L) base % mod else 0L
+    private fun evaluateCondition(
+        leftExpr: String,
+        op: String,
+        rightExpr: String,
+        ts: Long,
+        uprotId: String,
+        resolveVar: (String) -> String
+    ): Boolean {
+        fun evalOperand(expr: String): Any {
+            if (expr.contains(":")) {
+                val parts = expr.split(":")
+                val src = resolveVar(parts[0])
+                val idx = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                val mode = parts.getOrNull(2)
+                return if (idx < src.length) {
+                    val ch = src[idx]
+                    if (mode == "hex") java.lang.Long.parseLong(ch.toString(), 16) else ch.code.toLong()
+                } else 0L
             }
-            expr.contains("/") -> {
-                val parts = expr.split("/")
-                val base = if (parts[0] == "ts") ts else len
-                val div = parts.getOrNull(1)?.toLongOrNull() ?: 1L
-                if (div != 0L) base / div else 0L
+            for (opChar in listOf("%", "/", "+", "-", "*", "^")) {
+                if (expr.contains(opChar)) {
+                    val p = expr.split(opChar, limit = 2)
+                    val base = when (p[0]) {
+                        "ts" -> ts
+                        "len" -> uprotId.length.toLong()
+                        else -> resolveVar(p[0]).toLongOrNull() ?: 0L
+                    }
+                    val operand = p.getOrNull(1)?.toLongOrNull() ?: 1L
+                    return when (opChar) {
+                        "%" -> if (operand != 0L) base % operand else 0L
+                        "/" -> if (operand != 0L) base / operand else 0L
+                        "+" -> base + operand
+                        "-" -> base - operand
+                        "*" -> base * operand
+                        "^" -> base xor operand
+                        else -> base
+                    }
+                }
             }
-            expr.contains("+") -> {
-                val parts = expr.split("+")
-                val base = if (parts[0] == "ts") ts else len
-                val add = parts.getOrNull(1)?.toLongOrNull() ?: 0L
-                base + add
-            }
-            expr.contains("-") -> {
-                val parts = expr.split("-")
-                val base = if (parts[0] == "ts") ts else len
-                val sub = parts.getOrNull(1)?.toLongOrNull() ?: 0L
-                base - sub
-            }
-            expr == "ts" -> ts
-            expr == "len" -> len
-            else -> expr.toLongOrNull() ?: 0L
+            if (expr == "ts") return ts
+            if (expr == "len") return uprotId.length.toLong()
+            val num = expr.toLongOrNull()
+            if (num != null) return num
+            return resolveVar(expr)
         }
+
+        val lVal = evalOperand(leftExpr)
+        val rVal = evalOperand(rightExpr)
+
+        return if (lVal is Long && rVal is Long) {
+            when (op) {
+                "==" -> lVal == rVal
+                "!=" -> lVal != rVal
+                "<=" -> lVal <= rVal
+                ">=" -> lVal >= rVal
+                "<" -> lVal < rVal
+                ">" -> lVal > rVal
+                else -> false
+            }
+        } else {
+            when (op) {
+                "==" -> lVal.toString() == rVal.toString()
+                "!=" -> lVal.toString() != rVal.toString()
+                else -> false
+            }
+        }
+    }
+
+    private fun sha256(message: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return digest.digest(message.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun md5(message: String): String {
+        val digest = MessageDigest.getInstance("MD5")
+        return digest.digest(message.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }
 
     private fun buildDefaultSignature(config: Config, uprotId: String, apiType: String, ts: Long): String {
@@ -749,6 +857,19 @@ object UprotResolver {
             val uprotEnabled = json.optBoolean("uprotEnabled", true)
             val directEnabled = json.optBoolean("directEnabled", true)
             val fallbackEnabled = json.optBoolean("fallbackEnabled", true)
+            val urlPattern = json.optString("urlPattern", "").trim()
+            val httpMethod = json.optString("httpMethod", "GET").trim().uppercase()
+
+            val customHeadersMap = mutableMapOf<String, String>()
+            val headersObj = json.optJSONObject("customHeaders")
+            if (headersObj != null) {
+                for (key in headersObj.keys()) {
+                    val value = headersObj.optString(key, "").trim()
+                    if (value.isNotBlank()) {
+                        customHeadersMap[key] = value
+                    }
+                }
+            }
 
             val blockedIdsList = mutableListOf<String>()
             val blockedArray = json.optJSONArray("blockedIds")
@@ -792,6 +913,9 @@ object UprotResolver {
                     directEnabled = directEnabled,
                     fallbackEnabled = fallbackEnabled,
                     blockedIds = blockedIdsList,
+                    urlPattern = urlPattern,
+                    httpMethod = httpMethod,
+                    customHeaders = customHeadersMap,
                 )
             } else {
                 null
