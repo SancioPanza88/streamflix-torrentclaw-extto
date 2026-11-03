@@ -453,6 +453,12 @@ object UserPreferences {
             effectiveGlobalPrefs.edit().putString("UPROT_CONFIG_JSON", value).apply()
         }
 
+    var uprotConfigLastFetchedAt: Long
+        get() = effectiveGlobalPrefs.getLong("UPROT_CONFIG_LAST_FETCHED_AT", 0L)
+        set(value) {
+            effectiveGlobalPrefs.edit().putLong("UPROT_CONFIG_LAST_FETCHED_AT", value).apply()
+        }
+
     var maxstreamEmbedBase: String?
         get() = effectiveGlobalPrefs.getString("MAXSTREAM_EMBED_BASE", null)
         set(value) {

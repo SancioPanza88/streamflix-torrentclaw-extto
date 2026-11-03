@@ -37,6 +37,8 @@ object UprotResolver {
     private var lastDirectRefreshAttemptTime = 0L
     private const val DIRECT_REFRESH_COOLDOWN_MS = 1 * 60 * 1000L // 1 minute cooldown to avoid spamming remote config
 
+    private const val CONFIG_CACHE_TTL_MS = 5 * 60 * 1000L // 5 minutes TTL for remote uprot.enc
+
     data class Config(
         val version: Int,
         val signKey: String,
@@ -54,7 +56,17 @@ object UprotResolver {
         val directApiBase: String = "",
         val directKey: String = "",
         val directUserAgent: String = "",
-    )
+        val uprotEnabled: Boolean = true,
+        val directEnabled: Boolean = true,
+        val fallbackEnabled: Boolean = true,
+        val blockedIds: List<String> = emptyList(),
+    ) {
+        fun isBlockedVideoId(id: String?): Boolean {
+            if (id.isNullOrBlank()) return false
+            val cleanId = id.trim()
+            return blockedIds.any { cleanId.equals(it.trim(), ignoreCase = true) }
+        }
+    }
 
     @Volatile
     private var cachedConfig: Config? = null
@@ -74,6 +86,12 @@ object UprotResolver {
      */
     fun resolve(urlOrId: String, isStayOnline: Boolean = false, forcedApiType: String? = null): String? {
         Log.d(TAG, "resolve() called with urlOrId='$urlOrId', isStayOnline=$isStayOnline")
+
+        val uprotConfig = getConfig()
+        if (uprotConfig?.uprotEnabled == false) {
+            Log.w(TAG, "resolve(): Uprot resolution is disabled by remote config (uprotEnabled=false)")
+            return null
+        }
 
         if (urlOrId.contains("/msd/", ignoreCase = true)) {
             Log.d(TAG, "Ignoring MaxStream download link (/msd/): $urlOrId")
@@ -110,7 +128,11 @@ object UprotResolver {
         val cached = resolvedUprotCache[cacheKey]
         if (cached != null) {
             val (cachedUrl, timestamp) = cached
-            if (System.currentTimeMillis() - timestamp < RESOLVE_CACHE_TTL_MS) {
+            val cachedVideoId = cachedUrl.substringAfterLast("/")
+            if (uprotConfig?.isBlockedVideoId(cachedVideoId) == true) {
+                Log.w(TAG, "resolve(): Cached URL contains blacklisted videoId='$cachedVideoId', evicting from cache")
+                resolvedUprotCache.remove(cacheKey)
+            } else if (System.currentTimeMillis() - timestamp < RESOLVE_CACHE_TTL_MS) {
                 Log.d(TAG, "resolve(): Using cached result for $cacheKey -> $cachedUrl")
                 return cachedUrl
             } else {
@@ -161,9 +183,15 @@ object UprotResolver {
             var videoId: String? = null
             var uprotConfig = getConfig()
 
+            if (uprotConfig?.uprotEnabled == false) {
+                Log.w(TAG, "callUprotApi(): Uprot resolution is disabled by remote config (uprotEnabled=false)")
+                return null
+            }
+
             // Direct API (attempt with automatic remote refresh if key is expired or server returns error)
-            var directAttempt = 0
-            while (directAttempt < 2 && videoId == null) {
+            if (uprotConfig?.directEnabled != false) {
+                var directAttempt = 0
+                while (directAttempt < 2 && videoId == null) {
                 directAttempt++
 
                 val directBase = uprotConfig?.directApiBase?.takeIf { it.isNotBlank() } ?: Keys.getUprotDirectApiBase()
@@ -207,6 +235,9 @@ object UprotResolver {
                                 // - api_ms_dec.php returns "Error: Access denied."
                                 isKeyOrAccessDenied = true
                                 Log.w(TAG, "Direct API reported key/auth error: '$body'")
+                            } else if (uprotConfig?.isBlockedVideoId(body) == true) {
+                                Log.w(TAG, "Direct API returned blacklisted/honeypot videoId='$body'! Rejecting and forcing fallback to Veezie API")
+                                break
                             } else if (body.isNotBlank() && !body.equals("not found", ignoreCase = true) && !body.contains(" ")) {
                                 videoId = body
                                 videoIdToUprotMap[body] = Pair(uprotId, apiType)
@@ -256,9 +287,12 @@ object UprotResolver {
                     }
                 }
             }
+            } else {
+                Log.d(TAG, "callUprotApi(): Direct API is disabled by remote config (directEnabled=false)")
+            }
             // Fallback API (HMAC)
 
-            if (videoId == null) {
+            if (videoId == null && uprotConfig?.fallbackEnabled != false) {
 
                 val defaultApiBase = Keys.getUprotApiBase()
                 if (uprotConfig == null) {
@@ -280,21 +314,7 @@ object UprotResolver {
 
                     for (attempt in 0..4) {
                         val ts = System.currentTimeMillis() / 1000 + tsSkew
-                        val message = if (currentConfig.msgFormat.isNotBlank()) {
-                            currentConfig.msgFormat
-                                .replace("{id_rev}", uprotId.reversed())
-                                .replace("{id}", uprotId)
-                                .replace("{ts_rev}", ts.toString().reversed())
-                                .replace("{ts}", ts.toString())
-                                .replace("{type}", apiType)
-                                .replace("{len}", uprotId.length.toString())
-                                .replace("{salt}", currentConfig.salt)
-                        } else if (currentConfig.salt.isNotBlank()) {
-                            "${ts.toString().reversed()}_${uprotId.reversed()}_${apiType}_${uprotId.length}_${currentConfig.salt}"
-                        } else {
-                            "$uprotId|$apiType|$ts"
-                        }
-                        val sig = hmacSHA256(message, currentConfig.signKey)
+                        val sig = buildApiSignature(currentConfig, uprotId, apiType, ts)
 
                         val base = if (effectiveApiBase.contains("?")) {
                             effectiveApiBase.substringBeforeLast("/") + "/"
@@ -361,7 +381,10 @@ object UprotResolver {
                             }
                         }
 
-                        if (responseText.isNotBlank() && !responseText.contains("<") && !responseText.contains(" ")) {
+                        if (currentConfig.isBlockedVideoId(responseText)) {
+                            Log.w(TAG, "Dec API returned blacklisted videoId='$responseText'! Rejecting.")
+                            break
+                        } else if (responseText.isNotBlank() && !responseText.contains("<") && !responseText.contains(" ")) {
                             videoId = responseText
                             videoIdToUprotMap[responseText] = Pair(uprotId, apiType)
                             Log.d(TAG, "Extracted valid videoId: $videoId")
@@ -392,6 +415,11 @@ object UprotResolver {
                 }
             }
 
+            if (videoId != null && uprotConfig?.isBlockedVideoId(videoId) == true) {
+                Log.w(TAG, "Resolved videoId='$videoId' is blacklisted! Aborting resolution.")
+                videoId = null
+            }
+
             val finalUrl = videoId?.let { id ->
                 val embedBase = getMaxstreamEmbedBase()
                 if (!embedBase.isNullOrBlank()) {
@@ -412,6 +440,78 @@ object UprotResolver {
         }
     }
 
+    private fun buildApiSignature(config: Config, uprotId: String, apiType: String, ts: Long): String {
+        if (config.msgFormat.isNotBlank()) {
+            try {
+                var format = config.msgFormat
+
+                // 1. Conditional operator: [if:ts%A<B then truePart else falsePart]
+                val condRegex = Regex("""\[if:ts%(\d+)<(\d+)\s+then\s+(.*?)\s+else\s+(.*?)\]""")
+                format = condRegex.replace(format) { match ->
+                    val mod = match.groupValues[1].toLongOrNull() ?: 1L
+                    val limit = match.groupValues[2].toLongOrNull() ?: 0L
+                    val truePart = match.groupValues[3]
+                    val falsePart = match.groupValues[4]
+                    if (ts % mod < limit) truePart else falsePart
+                }
+
+                // 2. Inner HMAC slice: {inner:start:len} or {inner}
+                if (format.contains("{inner")) {
+                    val innerHash = hmacSHA256(config.signKey, apiType)
+                    val innerSliceRegex = Regex("""\{inner:(\d+):(\d+)\}""")
+                    format = innerSliceRegex.replace(format) { match ->
+                        val start = match.groupValues[1].toIntOrNull() ?: 0
+                        val len = match.groupValues[2].toIntOrNull() ?: innerHash.length
+                        val end = (start + len).coerceAtMost(innerHash.length)
+                        if (start < innerHash.length) innerHash.substring(start, end) else ""
+                    }
+                    format = format.replace("{inner}", innerHash)
+                }
+
+                // 3. Modulus operator: {ts%A}
+                val modRegex = Regex("""\{ts%(\d+)\}""")
+                format = modRegex.replace(format) { match ->
+                    val mod = match.groupValues[1].toLongOrNull() ?: 1L
+                    (ts % mod).toString()
+                }
+
+                // 4. Standard variables
+                val msg = format
+                    .replace("{id_rev}", uprotId.reversed())
+                    .replace("{id}", uprotId)
+                    .replace("{ts_rev}", ts.toString().reversed())
+                    .replace("{ts}", ts.toString())
+                    .replace("{type}", apiType)
+                    .replace("{len}", uprotId.length.toString())
+                    .replace("{salt}", config.salt)
+
+                return hmacSHA256(msg, config.signKey)
+            } catch (e: Exception) {
+                Log.w(TAG, "buildApiSignature(): Dynamic format evaluation failed, falling back to default: ${e.message}")
+            }
+        }
+
+        return buildDefaultSignature(config, uprotId, apiType, ts)
+    }
+
+    private fun buildDefaultSignature(config: Config, uprotId: String, apiType: String, ts: Long): String {
+        return if (config.version >= 27) {
+            val inner = hmacSHA256(config.signKey, apiType)
+            val msg = if (ts % 6L < 5L) {
+                inner.substring(3, 10) + "+:" + uprotId.length + "+:" + uprotId.reversed()
+            } else {
+                inner.substring(16, 21) + "|-" + uprotId.length + "|-" + (ts % 172L)
+            }
+            hmacSHA256(msg, config.signKey)
+        } else if (config.salt.isNotBlank()) {
+            val msg = "${ts.toString().reversed()}_${uprotId.reversed()}_${apiType}_${uprotId.length}_${config.salt}"
+            hmacSHA256(msg, config.signKey)
+        } else {
+            val msg = "$uprotId|$apiType|$ts"
+            hmacSHA256(msg, config.signKey)
+        }
+    }
+
     private fun hmacSHA256(message: String, key: String): String {
         val mac = Mac.getInstance("HmacSHA256")
         val secretKey = SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256")
@@ -425,24 +525,47 @@ object UprotResolver {
      * 2. Uses local persistent storage (UserPreferences) if present.
      * 3. If absent, performs a refresh by downloading and decrypting the remote payload.
      */
-    fun getConfig(): Config? {
-        cachedConfig?.let {
-            Log.d(TAG, "getConfig(): Using in-memory cached config")
-            return it
+    fun getConfig(forceRefresh: Boolean = false): Config? {
+        val now = System.currentTimeMillis()
+        val lastFetched = runCatching { UserPreferences.uprotConfigLastFetchedAt }.getOrDefault(0L)
+        val isCacheExpired = forceRefresh || (now - lastFetched > CONFIG_CACHE_TTL_MS)
+
+        if (!isCacheExpired) {
+            cachedConfig?.let {
+                Log.d(TAG, "getConfig(): Using in-memory cached config")
+                return it
+            }
+
+            val jsonStr = runCatching { UserPreferences.uprotConfigJson }.getOrNull()
+            if (!jsonStr.isNullOrBlank()) {
+                val parsed = parseConfigJson(jsonStr)
+                if (parsed != null) {
+                    Log.d(TAG, "getConfig(): Loaded valid config from UserPreferences")
+                    cachedConfig = parsed
+                    return parsed
+                }
+            }
         }
 
+        Log.d(TAG, "getConfig(): Config expired or missing (isCacheExpired=$isCacheExpired), initiating remote refresh...")
+        val refreshed = refreshConfig()
+        if (refreshed != null) {
+            return refreshed
+        }
+
+        // Remote refresh failed (e.g. offline/network failure). Fallback to local cached config if present
+        Log.w(TAG, "getConfig(): Remote refresh failed, falling back to local cached config if available")
+        cachedConfig?.let { return it }
         val jsonStr = runCatching { UserPreferences.uprotConfigJson }.getOrNull()
         if (!jsonStr.isNullOrBlank()) {
             val parsed = parseConfigJson(jsonStr)
             if (parsed != null) {
-                Log.d(TAG, "getConfig(): Loaded valid config from UserPreferences")
                 cachedConfig = parsed
                 return parsed
             }
         }
 
-        Log.d(TAG, "getConfig(): No valid local config available, initiating remote refresh...")
-        return refreshConfig()
+        return null
     }
 
     /**
@@ -481,6 +604,7 @@ object UprotResolver {
             cachedConfig = decrypted
             runCatching {
                 UserPreferences.uprotConfigJson = rawJson
+                UserPreferences.uprotConfigLastFetchedAt = System.currentTimeMillis()
             }
 
             Log.d(TAG, "Remote config successfully refreshed and stored")
@@ -550,6 +674,20 @@ object UprotResolver {
             val directApiBase = json.optString("directApiBase", "").trim()
             val directKey = json.optString("directKey", "").trim()
             val directUserAgent = json.optString("directUserAgent", "").trim()
+            val uprotEnabled = json.optBoolean("uprotEnabled", true)
+            val directEnabled = json.optBoolean("directEnabled", true)
+            val fallbackEnabled = json.optBoolean("fallbackEnabled", true)
+
+            val blockedIdsList = mutableListOf<String>()
+            val blockedArray = json.optJSONArray("blockedIds")
+            if (blockedArray != null) {
+                for (i in 0 until blockedArray.length()) {
+                    val item = blockedArray.optString(i, "").trim()
+                    if (item.isNotBlank()) {
+                        blockedIdsList.add(item)
+                    }
+                }
+            }
 
             if (version > 0 &&
                 signKey.isNotBlank() &&
@@ -578,6 +716,10 @@ object UprotResolver {
                     directApiBase = directApiBase,
                     directKey = directKey,
                     directUserAgent = directUserAgent,
+                    uprotEnabled = uprotEnabled,
+                    directEnabled = directEnabled,
+                    fallbackEnabled = fallbackEnabled,
+                    blockedIds = blockedIdsList,
                 )
             } else {
                 null
