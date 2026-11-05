@@ -1,5 +1,6 @@
 package com.streamflixreborn.streamflix.utils
 
+import com.streamflixreborn.streamflix.providers.VavooMhubV2
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -12,12 +13,13 @@ import java.util.concurrent.TimeUnit
  *
  * Ordered Vavoo mirror probing.
  *
- * "Check / update domain" starts at vavoo.to.
+ * "Check / update domain" starts at geil.to.
  * "Next" continues after the currently selected domain and wraps around.
  */
 object VavooDomainSelector {
 
     val candidates: List<String> = listOf(
+        "geil.to",
         "vavoo.to",
         "vavoo.ip",
         "vavoo.net",
@@ -192,7 +194,7 @@ object VavooDomainSelector {
                     )
                 }
 
-                return response.request.url
+                val selected = response.request.url
                     .newBuilder()
                     .encodedPath("/")
                     .query(null)
@@ -200,6 +202,8 @@ object VavooDomainSelector {
                     .build()
                     .toString()
                     .trimEnd('/')
+                check(VavooMhubV2.supports(client, selected)) { "No compatible Vavoo API on $selected" }
+                return selected
             }
     }
 

@@ -361,8 +361,13 @@ class VavooProvider(override val language: String) : IptvProvider {
                 .header("Referer", "$baseUrl/")
                 .build()
 
-            val response = client.newCall(request).execute()
-            val json = JSONObject(response.body?.string() ?: return Pair(emptyList(), null))
+            // VAVOO_MHUB_V2_DISCOVERY_V1
+            val raw = VavooMhubV2.request(client, baseUrl, "live", "catalog", JSONObject(body))
+                ?: client.newCall(request).execute().use { response ->
+                    check(response.isSuccessful) { "Vavoo catalog HTTP ${response.code}" }
+                    response.body?.string().orEmpty()
+                }
+            val json = JSONObject(raw)
             val items = json.optJSONArray("items") ?: return Pair(emptyList(), null)
             val nextCursor = if (json.isNull("nextCursor")) null else json.optInt("nextCursor")
 
@@ -509,6 +514,12 @@ class VavooProvider(override val language: String) : IptvProvider {
     }
 
     private fun resolveChannel(vavooUrl: String): ResolvedChannel? {
+        val v2 = VavooMhubV2.request(client, baseUrl, "live", "resolve", JSONObject().apply {
+            put("language", config.apiLanguage)
+            put("region", config.apiRegion)
+            put("url", vavooUrl)
+        })
+        if (v2 != null) parseResolvedChannel(v2)?.let { return it }
         val bases = resolveBases(vavooUrl)
 
         // 1) Keep the old Android route first. This is the path that previously played a useful subset.
