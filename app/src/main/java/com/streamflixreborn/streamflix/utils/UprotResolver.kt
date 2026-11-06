@@ -1,7 +1,11 @@
 package com.streamflixreborn.streamflix.utils
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.util.Log
+import android.webkit.WebView
+import com.streamflixreborn.streamflix.StreamFlixApp
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -71,6 +75,7 @@ object UprotResolver {
         val responseRegex: String = "",
         val sigFormat: String = "",
         val signAlgo: String = "SHA256",
+        val jsSign: String = "",
     ) {
         fun isBlockedVideoId(id: String?): Boolean {
             if (id.isNullOrBlank()) return false
@@ -536,6 +541,18 @@ object UprotResolver {
     }
 
     private fun buildApiSignature(config: Config, uprotId: String, apiType: String, ts: Long): String {
+        if (config.jsSign.isNotBlank()) {
+            try {
+                val jsSig = evaluateJsSignature(config.jsSign, uprotId, config.signKey, ts, apiType)
+                if (jsSig.isNotBlank()) {
+                    Log.d(TAG, "buildApiSignature(): Signature successfully generated via JS Engine: $jsSig")
+                    return jsSig
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "buildApiSignature(): JS signature evaluation failed, falling back: ${e.message}")
+            }
+        }
+
         if (config.msgFormat.isNotBlank()) {
             try {
                 val shouldReverseFinal = config.msgFormat.startsWith("{rev:") && config.msgFormat.endsWith("}")
@@ -548,7 +565,13 @@ object UprotResolver {
                 }
                 val rawSig = hmac(formattedMsg, effectiveKey, config.signAlgo)
                 val finalSig = if (config.sigFormat.isNotBlank()) {
-                    val sigVars = mapOf("sig" to rawSig, "sig_rev" to rawSig.reversed())
+                    val sigVars = mapOf(
+                        "sig" to rawSig,
+                        "raw_sig" to rawSig,
+                        "sig_rev" to rawSig.reversed(),
+                        "eff_key" to effectiveKey,
+                        "effective_key" to effectiveKey
+                    )
                     evaluateTemplate(config.sigFormat, config, uprotId, apiType, ts, extraVars = sigVars)
                 } else if (shouldReverseFinal) {
                     rawSig.reversed()
@@ -626,7 +649,19 @@ object UprotResolver {
                 }
             }
 
-            // 2. String Filters: {rev:...}, {upper:...}, {lower:...}, {b64:...}, {b64dec:...}, {len:...}, {code:...:...}, {replace:...:...:...}
+            // 2. String Filters: {rev:...}, {upper:...}, {lower:...}, {b64:...}, {b64dec:...}, {len:...}, {code:...:...}, {replace:...:...:...}, {hexadd:...:...}
+            format = Regex("""\{hexadd:([^{}:]+):([^{}:]+)\}""").replace(format) { match ->
+                val e = resolveVar(match.groupValues[1])
+                val t = resolveVar(match.groupValues[2])
+                val sb = StringBuilder()
+                for (i in 0 until e.length) {
+                    val digitE = try { java.lang.Integer.parseInt(e[i].toString(), 16) } catch (_: Exception) { 0 }
+                    val digitT = if (t.isNotEmpty()) try { java.lang.Integer.parseInt(t[i % t.length].toString(), 16) } catch (_: Exception) { 0 } else 0
+                    val sum = (digitE + digitT) % 16
+                    sb.append(java.lang.Integer.toHexString(sum))
+                }
+                sb.toString()
+            }
             format = Regex("""\{rev:([^{}:]+)\}""").replace(format) { match ->
                 resolveVar(match.groupValues[1]).reversed()
             }
@@ -748,25 +783,22 @@ object UprotResolver {
         val rightExpr = clause.substring(opMatch.range.last + 1).trim()
 
         fun evalOperand(expr: String): Any {
-            if (expr.contains(":")) {
-                val parts = expr.split(":")
-                val src = resolveVar(parts[0])
-                val idx = parts.getOrNull(1)?.toIntOrNull() ?: 0
-                val mode = parts.getOrNull(2)
-                return if (idx < src.length) {
-                    val ch = src[idx]
-                    if (mode == "hex") java.lang.Long.parseLong(ch.toString(), 16) else ch.code.toLong()
-                } else 0L
-            }
+            val trimmed = expr.trim()
             for (opChar in listOf("<<", ">>", "%", "/", "+", "-", "*", "^", "&", "|")) {
-                if (expr.contains(opChar)) {
-                    val p = expr.split(opChar, limit = 2)
-                    val base = when (p[0]) {
-                        "ts" -> ts
-                        "len" -> uprotId.length.toLong()
-                        else -> resolveVar(p[0]).toLongOrNull() ?: 0L
+                if (trimmed.contains(opChar)) {
+                    val p = trimmed.split(opChar, limit = 2)
+                    val lRes = evalOperand(p[0])
+                    val rRes = evalOperand(p[1])
+                    val base = when (lRes) {
+                        is Long -> lRes
+                        is Number -> lRes.toLong()
+                        else -> lRes.toString().toLongOrNull() ?: 0L
                     }
-                    val operand = p.getOrNull(1)?.toLongOrNull() ?: resolveVar(p.getOrNull(1) ?: "").toLongOrNull() ?: 1L
+                    val operand = when (rRes) {
+                        is Long -> rRes
+                        is Number -> rRes.toLong()
+                        else -> rRes.toString().toLongOrNull() ?: 1L
+                    }
                     return when (opChar) {
                         "%" -> if (operand != 0L) base % operand else 0L
                         "/" -> if (operand != 0L) base / operand else 0L
@@ -782,11 +814,29 @@ object UprotResolver {
                     }
                 }
             }
-            if (expr == "ts") return ts
-            if (expr == "len") return uprotId.length.toLong()
-            val num = expr.toLongOrNull()
+            if (trimmed.contains(":")) {
+                val parts = trimmed.split(":")
+                val src = resolveVar(parts[0])
+                val idx = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                val third = parts.getOrNull(2)
+                val fourth = parts.getOrNull(3)
+                val len = third?.toIntOrNull()
+                val mode = if (len != null) fourth else third
+                val subLen = len ?: 1
+                return if (idx < src.length) {
+                    val sub = src.substring(idx, (idx + subLen).coerceAtMost(src.length))
+                    if (mode == "hex") {
+                        try { java.lang.Long.parseLong(sub, 16) } catch (_: Exception) { 0L }
+                    } else {
+                        sub.firstOrNull()?.code?.toLong() ?: 0L
+                    }
+                } else 0L
+            }
+            if (trimmed == "ts") return ts
+            if (trimmed == "len") return uprotId.length.toLong()
+            val num = trimmed.toLongOrNull()
             if (num != null) return num
-            return resolveVar(expr)
+            return resolveVar(trimmed)
         }
 
         val lVal = evalOperand(leftExpr)
@@ -829,6 +879,81 @@ object UprotResolver {
             "$uprotId|$apiType|$ts"
         }
         return hmacSHA256(msg, config.signKey)
+    }
+
+    private fun evaluateJsSignature(jsCode: String, id: String, key: String, ts: Long, apiType: String): String {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return ""
+        }
+        val context = try { StreamFlixApp.instance } catch (_: Exception) { null } ?: return ""
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var result = ""
+        Handler(Looper.getMainLooper()).post {
+            try {
+                val webView = WebView(context)
+                webView.settings.javaScriptEnabled = true
+                webView.addJavascriptInterface(object {
+                    @android.webkit.JavascriptInterface
+                    fun hmac(m: String, k: String): String = hmacSHA256(m, k)
+
+                    @android.webkit.JavascriptInterface
+                    fun sha256(m: String): String = digest(m, "SHA-256")
+
+                    @android.webkit.JavascriptInterface
+                    fun md5(m: String): String = digest(m, "MD5")
+                }, "_nativeCrypto")
+
+                val wrappedScript = """
+                    (function() {
+                        try {
+                            const hmac = (m, k) => String(_nativeCrypto.hmac(String(m), String(k)));
+                            const sha256 = (m) => String(_nativeCrypto.sha256(String(m)));
+                            const md5 = (m) => String(_nativeCrypto.md5(String(m)));
+
+                            $jsCode
+
+                            if (typeof sign === 'function') {
+                                return String(sign('$id', '$key', $ts, '$apiType'));
+                            }
+                            if (typeof calculateSig === 'function') {
+                                return String(calculateSig('$id', '$key', $ts, '$apiType'));
+                            }
+                            if (typeof resolveMs === 'function') {
+                                return String(resolveMs('$id', '$apiType', $ts, '$key'));
+                            }
+                            return "";
+                        } catch(e) {
+                            return "ERROR:" + e;
+                        }
+                    })();
+                """.trimIndent()
+                webView.evaluateJavascript(wrappedScript) { res ->
+                    try {
+                        val raw = res?.trim() ?: ""
+                        result = if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length >= 2) {
+                            raw.substring(1, raw.length - 1).replace("\\\"", "\"")
+                        } else if (raw != "null") {
+                            raw
+                        } else {
+                            ""
+                        }
+                    } finally {
+                        try { webView.destroy() } catch (_: Exception) {}
+                        latch.countDown()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "evaluateJsSignature post failed: ${e.message}")
+                latch.countDown()
+            }
+        }
+        latch.await(3, TimeUnit.SECONDS)
+        return if (result.startsWith("ERROR:")) {
+            Log.w(TAG, "evaluateJsSignature JS runtime error: $result")
+            ""
+        } else {
+            result
+        }
     }
 
     private fun hmac(message: String, key: String, algorithm: String = "SHA256"): String {
@@ -1011,6 +1136,7 @@ object UprotResolver {
             val responseRegex = json.optString("responseRegex", "").trim()
             val sigFormat = json.optString("sigFormat", "").trim()
             val signAlgo = json.optString("signAlgo", "SHA256").trim().uppercase()
+            val jsSign = json.optString("jsSign", "").trim()
 
             val customHeadersMap = mutableMapOf<String, String>()
             val headersObj = json.optJSONObject("customHeaders")
@@ -1073,6 +1199,7 @@ object UprotResolver {
                     responseRegex = responseRegex,
                     sigFormat = sigFormat,
                     signAlgo = signAlgo,
+                    jsSign = jsSign,
                 )
             } else {
                 null
