@@ -361,8 +361,13 @@ class VavooProvider(override val language: String) : IptvProvider {
                 .header("Referer", "$baseUrl/")
                 .build()
 
-            val response = client.newCall(request).execute()
-            val json = JSONObject(response.body?.string() ?: return Pair(emptyList(), null))
+            // VAVOO_MHUB_V2_DISCOVERY_V1
+            val raw = VavooMhubV2.request(client, baseUrl, "live", "catalog", JSONObject(body))
+                ?: client.newCall(request).execute().use { response ->
+                    check(response.isSuccessful) { "Vavoo catalog HTTP ${response.code}" }
+                    response.body?.string().orEmpty()
+                }
+            val json = JSONObject(raw)
             val items = json.optJSONArray("items") ?: return Pair(emptyList(), null)
             val nextCursor = if (json.isNull("nextCursor")) null else json.optInt("nextCursor")
 
@@ -509,6 +514,12 @@ class VavooProvider(override val language: String) : IptvProvider {
     }
 
     private fun resolveChannel(vavooUrl: String): ResolvedChannel? {
+        val v2 = VavooMhubV2.request(client, baseUrl, "live", "resolve", JSONObject().apply {
+            put("language", config.apiLanguage)
+            put("region", config.apiRegion)
+            put("url", vavooUrl)
+        })
+        if (v2 != null) parseResolvedChannel(v2)?.let { return it }
         val bases = resolveBases(vavooUrl)
 
         // 1) Keep the old Android route first. This is the path that previously played a useful subset.
@@ -665,16 +676,80 @@ class VavooProvider(override val language: String) : IptvProvider {
     // Vavoo exposes the same channel through several independent source variants
     // (.b/.c/.s, HD, RAW, BACKUP, ...). Keep the user's selected source first,
     // but automatically try sibling sources when resolve/playback probing fails.
-    private fun channelFamilyDisplayName(name: String): String {
+    // VAVOO_NUMBERED_KEEP_BROAD_FALLBACK_V1
+    private val legacySourceSuffix = Regex("""(?i)\.([a-z])\s*$""")
+    private val numberedSourceSuffix = Regex("""\s+\((\d+)\)\s*$""")
+
+    private fun withoutTechnicalSource(name: String): String {
         var value = name.trim()
-        repeat(4) {
+        repeat(8) {
             value = value
-                .replace(Regex("""(?i)\s+\.(?:b|c|s)\s*$"""), "")
-                .replace(Regex("""(?i)\s*\((?:backup|bak|alt)\)\s*$"""), "")
-                .replace(Regex("""(?i)\s+(?:uhd|fhd|hd\+?|raw|backup)\s*$"""), "")
+                .replace(legacySourceSuffix, "")
+                .replace(numberedSourceSuffix, "")
                 .trim()
         }
         return value
+    }
+
+    private fun sourceNumber(name: String): Int? {
+        var value = name.trim()
+        repeat(8) { value = value.replace(legacySourceSuffix, "").trim() }
+        return numberedSourceSuffix.find(value)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    private fun legacySourceRank(name: String): Int {
+        val suffix = legacySourceSuffix.find(name.trim())
+            ?.groupValues?.getOrNull(1)?.lowercase()
+            ?: return 100
+        val rank = listOf("s", "c", "a", "b", "e", "d", "t").indexOf(suffix)
+        return if (rank >= 0) rank else 20
+    }
+
+    private fun channelVariantKey(name: String): String =
+        withoutTechnicalSource(name)
+            .lowercase()
+            .replace(Regex("""[^a-z0-9+]+"""), "")
+
+    private fun broadVariantRank(name: String): Int {
+        val value = withoutTechnicalSource(name)
+        fun has(pattern: String) =
+            Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(value)
+        return when {
+            has("""\b(?:backup|back-up|bak|alt|alternative)\b""") -> 2
+            has("""\[\s*SAT\s*]|\(\s*SAT\s*\)|\s+SAT\s*$""") -> 3
+            has("""\b(?:FHD|FULL[\s_-]*HD)\b""") -> 4
+            has("""\bRAW\b""") -> 5
+            has("""\b(?:HEVC|HVEC|H[ ._-]?265)\b""") -> 6
+            has("""\b(?:UHD|4K|2160p)\b""") -> 7
+            has("""\bHD\s*\+""") -> 1
+            has("""\b(?:HD|1080p|720p)\b""") -> 0
+            else -> 8
+        }
+    }
+
+    private fun channelFamilyDisplayName(name: String): String {
+        var value = withoutTechnicalSource(name)
+            .replace(
+                Regex("""(?i)\[?\(?\s*(?:LIVE\s+)?(?:ONLY\s+)?DURING[\s_-]*(?:MATCH|GAME|EVENTS?)(?:\s+ONLY)?\s*\)?\]?"""),
+                " "
+            )
+            .replace(Regex("""(?i)\bMATCH[\s_-]*TIME\b|\bSPIELTAG\b"""), " ")
+            .replace(Regex("""(?i)\[\s*SAT\s*]|\(\s*SAT\s*\)"""), " ")
+            .replace(Regex("""\[\s*]|\(\s*\)"""), " ")
+            .trim()
+        repeat(12) {
+            value = value
+                .replace(
+                    Regex("""(?i)\s*\(\s*(?:backup|back-up|bak|alt|alternative)\s*\d*\s*\)\s*$"""),
+                    ""
+                )
+                .replace(
+                    Regex("""(?i)\s+(?:FULL[\s_-]*HD|HD\s*\+|UHD|FHD|HD|RAW|BACKUP|HEVC|HVEC|H[ ._-]?265|SAT|LOCAL|4K|2160p|1080p|720p)\s*$"""),
+                    ""
+                )
+                .trim()
+        }
+        return value.replace(Regex("""\s+"""), " ")
     }
 
     private fun channelFamilyKey(name: String): String =
@@ -732,7 +807,39 @@ class VavooProvider(override val language: String) : IptvProvider {
             }
         }
 
-        return result.values.toList()
+        val selectedVariant = selectedName?.let(::channelVariantKey)
+        return result.values.withIndex().sortedWith(
+            compareBy<IndexedValue<VavooChannel>>(
+                {
+                    when {
+                        it.value.url == selectedUrl -> 0
+                        selectedVariant != null &&
+                            channelVariantKey(it.value.name) == selectedVariant -> 1
+                        else -> 2
+                    }
+                },
+                {
+                    if (selectedVariant != null &&
+                        channelVariantKey(it.value.name) != selectedVariant) {
+                        broadVariantRank(it.value.name)
+                    } else 0
+                },
+                {
+                    val number = sourceNumber(it.value.name)
+                    when {
+                        number != null && number in 1..7 -> 0
+                        legacySourceSuffix.containsMatchIn(it.value.name.trim()) -> 1
+                        else -> 2
+                    }
+                },
+                {
+                    val number = sourceNumber(it.value.name)
+                    if (number != null && number in 1..7) number
+                    else legacySourceRank(it.value.name)
+                },
+                { it.index }
+            )
+        ).map { it.value }
     }
 
     private fun resolvedPlaybackHeaders(vavooUrl: String): Map<String, String> {

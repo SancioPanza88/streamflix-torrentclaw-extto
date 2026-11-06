@@ -24,7 +24,7 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 
 object VavooConfig {
-    const val DEFAULT_BASE_URL = "https://vavoo.to/"
+    const val DEFAULT_BASE_URL = "https://geil.to/"
     const val SETTINGS_KEY = "Vavoo"
 
     fun baseUrl(): String =
@@ -207,6 +207,8 @@ class VavooVodProvider private constructor(
         }
 
         val payload = buildSourcePayload(videoType)
+        // VAVOO_MHUB_V2_DISCOVERY_V1
+        VavooMhubV2.request(client, baseUrl, "vod", "source", payload)?.let { return extractUrls(it) }
 
         return runCatching {
             Log.d(TAG, "source request type=${payload.optString("type")} ids=${payload.optJSONObject("ids")}")
