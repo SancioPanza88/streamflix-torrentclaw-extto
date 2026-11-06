@@ -69,6 +69,8 @@ object UprotResolver {
         val signKeyFormat: String = "",
         val postBodyPattern: String = "",
         val responseRegex: String = "",
+        val sigFormat: String = "",
+        val signAlgo: String = "SHA256",
     ) {
         fun isBlockedVideoId(id: String?): Boolean {
             if (id.isNullOrBlank()) return false
@@ -341,7 +343,24 @@ object UprotResolver {
                         }
                         val encodedId = java.net.URLEncoder.encode(uprotId, "UTF-8")
                         val apiUrl = if (currentConfig.urlPattern.isNotBlank()) {
-                            currentConfig.urlPattern
+                            val urlVars = mapOf(
+                                "base" to base,
+                                "endpoint" to currentConfig.endpoint,
+                                "pId" to currentConfig.paramId,
+                                "pType" to currentConfig.paramType,
+                                "pTs" to currentConfig.paramTs,
+                                "pVer" to currentConfig.paramVer,
+                                "pSig" to currentConfig.paramSig,
+                                "id" to encodedId,
+                                "id_raw" to uprotId,
+                                "type" to apiType,
+                                "ts" to ts.toString(),
+                                "ver" to currentConfig.version.toString(),
+                                "sig" to sig,
+                                "sig_rev" to sig.reversed(),
+                                "rev_sig" to sig.reversed(),
+                            )
+                            val preResolved = currentConfig.urlPattern
                                 .replace("{base}", base)
                                 .replace("{endpoint}", currentConfig.endpoint)
                                 .replace("{pId}", currentConfig.paramId)
@@ -355,6 +374,9 @@ object UprotResolver {
                                 .replace("{ts}", ts.toString())
                                 .replace("{ver}", currentConfig.version.toString())
                                 .replace("{sig}", sig)
+                                .replace("{sig_rev}", sig.reversed())
+                                .replace("{rev:sig}", sig.reversed())
+                            evaluateTemplate(preResolved, currentConfig, uprotId, apiType, ts, extraVars = urlVars)
                         } else {
                             "$base${currentConfig.endpoint}?${currentConfig.paramId}=$encodedId&${currentConfig.paramType}=$apiType&${currentConfig.paramTs}=$ts&${currentConfig.paramVer}=${currentConfig.version}&${currentConfig.paramSig}=$sig"
                         }
@@ -516,13 +538,24 @@ object UprotResolver {
     private fun buildApiSignature(config: Config, uprotId: String, apiType: String, ts: Long): String {
         if (config.msgFormat.isNotBlank()) {
             try {
-                val formattedMsg = evaluateTemplate(config.msgFormat, config, uprotId, apiType, ts)
+                val shouldReverseFinal = config.msgFormat.startsWith("{rev:") && config.msgFormat.endsWith("}")
+                val cleanFormat = if (shouldReverseFinal) config.msgFormat.substring(5, config.msgFormat.length - 1) else config.msgFormat
+                val formattedMsg = evaluateTemplate(cleanFormat, config, uprotId, apiType, ts)
                 val effectiveKey = if (config.signKeyFormat.isNotBlank()) {
                     evaluateTemplate(config.signKeyFormat, config, uprotId, apiType, ts)
                 } else {
                     config.signKey
                 }
-                return hmacSHA256(formattedMsg, effectiveKey)
+                val rawSig = hmac(formattedMsg, effectiveKey, config.signAlgo)
+                val finalSig = if (config.sigFormat.isNotBlank()) {
+                    val sigVars = mapOf("sig" to rawSig, "sig_rev" to rawSig.reversed())
+                    evaluateTemplate(config.sigFormat, config, uprotId, apiType, ts, extraVars = sigVars)
+                } else if (shouldReverseFinal) {
+                    rawSig.reversed()
+                } else {
+                    rawSig
+                }
+                return finalSig
             } catch (e: Exception) {
                 Log.w(TAG, "buildApiSignature(): Dynamic format evaluation failed, falling back to default: ${e.message}")
             }
@@ -537,7 +570,8 @@ object UprotResolver {
         uprotId: String,
         apiType: String,
         ts: Long,
-        maxPasses: Int = 20
+        maxPasses: Int = 20,
+        extraVars: Map<String, String> = emptyMap()
     ): String {
         var format = initialTemplate
 
@@ -551,6 +585,7 @@ object UprotResolver {
             "len" to uprotId.length.toString(),
             "salt" to config.salt
         )
+        varsMap.putAll(extraVars)
 
         // Lazy cached helpers for legacy formulas
         val innerVal by lazy { hmacSHA256(apiType, config.signKey) }
@@ -579,7 +614,7 @@ object UprotResolver {
             format = Regex("""\{hmac:([^{}:]+):([^{}:]+)(?::(-?\d+)(?::(\d+))?)?\}""").replace(format) { match ->
                 val mVal = resolveVar(match.groupValues[1])
                 val kVal = resolveVar(match.groupValues[2])
-                val fullHash = hmacSHA256(mVal, kVal)
+                val fullHash = hmac(mVal, kVal, config.signAlgo)
                 val rawStart = match.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull()
                 val len = match.groupValues[4].takeIf { it.isNotEmpty() }?.toIntOrNull()
                 if (rawStart != null) {
@@ -796,12 +831,20 @@ object UprotResolver {
         return hmacSHA256(msg, config.signKey)
     }
 
-    private fun hmacSHA256(message: String, key: String): String {
-        val mac = Mac.getInstance("HmacSHA256")
-        val secretKey = SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256")
+    private fun hmac(message: String, key: String, algorithm: String = "SHA256"): String {
+        val standardAlgo = when (algorithm.uppercase().replace("-", "")) {
+            "MD5", "HMACMD5" -> "HmacMD5"
+            "SHA1", "HMACSHA1" -> "HmacSHA1"
+            "SHA512", "HMACSHA512" -> "HmacSHA512"
+            else -> "HmacSHA256"
+        }
+        val mac = Mac.getInstance(standardAlgo)
+        val secretKey = SecretKeySpec(key.toByteArray(Charsets.UTF_8), standardAlgo)
         mac.init(secretKey)
         return mac.doFinal(message.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }
+
+    private fun hmacSHA256(message: String, key: String): String = hmac(message, key, "SHA256")
 
     /**
      * Returns the Uprot configuration (version and signKey).
@@ -966,6 +1009,8 @@ object UprotResolver {
             val signKeyFormat = json.optString("signKeyFormat", "").trim()
             val postBodyPattern = json.optString("postBodyPattern", "").trim()
             val responseRegex = json.optString("responseRegex", "").trim()
+            val sigFormat = json.optString("sigFormat", "").trim()
+            val signAlgo = json.optString("signAlgo", "SHA256").trim().uppercase()
 
             val customHeadersMap = mutableMapOf<String, String>()
             val headersObj = json.optJSONObject("customHeaders")
@@ -1026,6 +1071,8 @@ object UprotResolver {
                     signKeyFormat = signKeyFormat,
                     postBodyPattern = postBodyPattern,
                     responseRegex = responseRegex,
+                    sigFormat = sigFormat,
+                    signAlgo = signAlgo,
                 )
             } else {
                 null
