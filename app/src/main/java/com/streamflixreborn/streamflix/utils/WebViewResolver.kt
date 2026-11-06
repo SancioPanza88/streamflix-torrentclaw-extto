@@ -54,6 +54,7 @@ class WebViewResolver(
             "cdn.show-sb.com",
             "cdn.redgarto.com",
             "workdeadlinededicate.com",
+            "pyppo.com",
         )
         private const val POPUP_BLOCKER_SCRIPT = """
             (function() {
@@ -259,6 +260,11 @@ class WebViewResolver(
                     request: WebResourceRequest?,
                 ): WebResourceResponse? {
                     val requestUrl = request?.url?.toString().orEmpty()
+                    val lowerUrl = requestUrl.lowercase()
+                    if (lowerUrl.startsWith("intent:") || lowerUrl.contains("#intent;")) {
+                        Log.d(TAG, "[WebView] Blocked intent resource: $requestUrl")
+                        return emptyBlockedResponse()
+                    }
                     if (isPopupRequest(requestUrl)) {
                         Log.d(TAG, "[WebView] Blocked popup resource: $requestUrl")
                         return emptyBlockedResponse()
@@ -289,16 +295,15 @@ class WebViewResolver(
                 ): Boolean {
                     val targetUrl = request?.url?.toString().orEmpty()
                     val isMainFrame = request?.isForMainFrame ?: true
-                    if (targetUrl.isBlank()) return false
-                    if (isPopupRequest(targetUrl)) {
-                        Log.d(TAG, "[WebView] Blocked popup navigation: $targetUrl")
-                        return true
-                    }
-                    val allowed = shouldAllowNavigation?.invoke(targetUrl, isMainFrame) ?: true
-                    if (!allowed) {
-                        Log.d(TAG, "[WebView] Blocked navigation: $targetUrl (mainFrame=$isMainFrame)")
-                    }
-                    return !allowed
+                    return handleOverrideUrl(targetUrl, isMainFrame, shouldAllowNavigation)
+                }
+
+                @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    url: String?,
+                ): Boolean {
+                    return handleOverrideUrl(url.orEmpty(), isMainFrame = true, shouldAllowNavigation)
                 }
 
                 override fun onPageFinished(view: WebView?, currentUrl: String?) {
@@ -395,6 +400,36 @@ class WebViewResolver(
         }.onFailure { error ->
             Log.w(TAG, "[WebView] DoH request failed; falling back to WebView: $requestUrl", error)
         }.getOrNull()
+    }
+
+    private fun handleOverrideUrl(
+        targetUrl: String,
+        isMainFrame: Boolean,
+        shouldAllowNavigation: ((url: String, isMainFrame: Boolean) -> Boolean)? = null,
+    ): Boolean {
+        if (targetUrl.isBlank()) return false
+        val lowerUrl = targetUrl.trim().lowercase()
+
+        // Block intent schemes and non-standard protocols that WebView cannot render
+        val scheme = runCatching { Uri.parse(targetUrl).scheme?.lowercase() }.getOrNull()
+        if (lowerUrl.startsWith("intent:") ||
+            lowerUrl.contains("#intent;") ||
+            (scheme != null && scheme != "http" && scheme != "https" && scheme != "about" && scheme != "javascript")
+        ) {
+            Log.d(TAG, "[WebView] Blocked non-http(s) or intent navigation: $targetUrl")
+            return true
+        }
+
+        if (isPopupRequest(targetUrl)) {
+            Log.d(TAG, "[WebView] Blocked popup navigation: $targetUrl")
+            return true
+        }
+
+        val allowed = shouldAllowNavigation?.invoke(targetUrl, isMainFrame) ?: true
+        if (!allowed) {
+            Log.d(TAG, "[WebView] Blocked navigation: $targetUrl (mainFrame=$isMainFrame)")
+        }
+        return !allowed
     }
 
     private fun isPopupRequest(url: String): Boolean {
