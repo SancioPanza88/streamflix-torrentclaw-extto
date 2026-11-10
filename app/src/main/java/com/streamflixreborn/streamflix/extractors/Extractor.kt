@@ -126,7 +126,8 @@ abstract class Extractor {
             MovieMasterExtractor(),
             DeltaBitExtractor(),
             TurbovidExtractor(),
-            VideoappExtractor()
+            VideoappExtractor(),
+            TurbovioExtractor()
         )
 
         suspend fun extract(link: String, server: Video.Server? = null): Video {

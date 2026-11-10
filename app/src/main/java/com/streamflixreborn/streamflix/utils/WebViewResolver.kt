@@ -55,12 +55,29 @@ class WebViewResolver(
             "cdn.redgarto.com",
             "workdeadlinededicate.com",
             "pyppo.com",
+            "monetag.com",
+            "highperformancecpmgate.com",
+            "alwingulla.com",
+            "deloplen.com",
+            "propu.sh",
+            "onclickprediction.com",
+            "creativecdn.com",
+            "al5sm.com",
+            "nap5k.com",
+            "trade-llama.com",
+            "susanexpectcare.com",
         )
         private const val POPUP_BLOCKER_SCRIPT = """
             (function() {
               if (window.__streamflixPopupBlockerInstalled) return;
               window.__streamflixPopupBlockerInstalled = true;
               window.open = function() { return null; };
+              try {
+                window.Notification = {
+                  permission: 'denied',
+                  requestPermission: function() { return Promise.resolve('denied'); }
+                };
+              } catch (e) {}
               document.addEventListener('click', function(event) {
                 var link = event.target && event.target.closest
                   ? event.target.closest('a, area') : null;
@@ -74,12 +91,20 @@ class WebViewResolver(
                   ? (root || document).querySelectorAll('*') : [];
                 for (var i = 0; i < nodes.length; i++) {
                   var el = nodes[i];
+                  if (el.id === 'playerPrepareModal' || el.closest('#playerPrepareModal')) continue;
                   var text = ((el.id || '') + ' ' + (el.className || '') + ' ' +
                     (el.getAttribute('aria-label') || '')).toLowerCase();
-                  if (!/(popup|popunder|pop-up|interstitial|advertisement|ad-overlay)/.test(text)) continue;
+                  var isAd = /(popup|popunder|pop-up|interstitial|advertisement|ad-overlay|partner-ad)/.test(text);
                   var style = window.getComputedStyle(el);
-                  if ((style.position === 'fixed' || style.position === 'absolute') &&
-                      parseInt(style.zIndex || '0', 10) >= 10) {
+                  var isFloating = (style.position === 'fixed' || style.position === 'absolute') &&
+                      parseInt(style.zIndex || '0', 10) >= 10;
+                  if (isFloating) {
+                    var content = (el.innerText || '').toLowerCase();
+                    if (isAd || content.includes('download is ready') || content.includes('download in attesa') ||
+                        content.includes('check the installation') || content.includes('reminder (1)')) {
+                      el.remove();
+                    }
+                  } else if (isAd) {
                     el.remove();
                   }
                 }
@@ -157,6 +182,7 @@ class WebViewResolver(
         valueScript: String? = null,
         pageReadyScriptProvider: ((currentUrl: String, html: String, cookies: String) -> String?)? = null,
         showImmediately: Boolean = false,
+        shouldAllowResource: ((url: String) -> Boolean)? = null,
     ): Result = mutex.withLock {
         Log.d(TAG, "[WebView] Fetching: $url (IsTV: $isTv)")
         pollingCount = 0
@@ -173,6 +199,7 @@ class WebViewResolver(
                         valueScript,
                         pageReadyScriptProvider,
                         showImmediately,
+                        shouldAllowResource,
                         continuation
                     )
                 }
@@ -197,6 +224,7 @@ class WebViewResolver(
         valueScript: String?,
         pageReadyScriptProvider: ((currentUrl: String, html: String, cookies: String) -> String?)?,
         showImmediately: Boolean,
+        shouldAllowResource: ((url: String) -> Boolean)? = null,
         continuation: kotlinx.coroutines.CancellableContinuation<Result>
     ) {
         cookieUrl = url
@@ -267,6 +295,10 @@ class WebViewResolver(
                     }
                     if (isPopupRequest(requestUrl)) {
                         Log.d(TAG, "[WebView] Blocked popup resource: $requestUrl")
+                        return emptyBlockedResponse()
+                    }
+                    if (shouldAllowResource != null && !shouldAllowResource.invoke(requestUrl)) {
+                        Log.d(TAG, "[WebView] Blocked non-whitelisted resource: $requestUrl")
                         return emptyBlockedResponse()
                     }
                     // Keep Cloudflare's native WebView session intact.
@@ -433,6 +465,8 @@ class WebViewResolver(
     }
 
     private fun isPopupRequest(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.contains("/tag.min.js") || lower.contains("/tag.js")) return true
         val host = runCatching { Uri.parse(url).host.orEmpty().lowercase() }.getOrDefault("")
         return popupHosts.any { host == it || host.endsWith(".$it") }
     }

@@ -664,4 +664,25 @@
     <string name="settings_vavoo_domain_next">Domaine Vavoo suivant</string>
     <string name="settings_vavoo_domain_next_summary">Essayer le domaine Vavoo connu suivant et enregistrer le premier accessible</string>
     <string name="settings_vavoo_domain_next_updated">Domaine Vavoo changé en : %1$s</string>
+
+    <!-- SafeGo Captcha Resolver -->
+    <string name="safego_dialog_title">Déverrouillage du Lien SafeGo</string>
+    <string name="safego_dialog_subtitle">Protection requise par le fournisseur</string>
+    <string name="safego_dialog_description">Le fournisseur protège les liens de streaming via le service SafeGo avec captcha. Saisissez les chiffres de l\'image pour continuer.</string>
+    <string name="safego_input_hint">Code numérique</string>
+    <string name="safego_error_empty_code">Veuillez saisir le code avant de continuer</string>
+    <string name="safego_error_wrong_code">Code incorrect. Veuillez réessayer.</string>
+    <string name="safego_btn_proceed">Accéder à la vidéo</string>
+    <string name="safego_btn_cancel">Annuler</string>
+
+    <!-- Uprot Captcha Resolver -->
+    <string name="uprot_dialog_title">Déverrouillage du Lien Uprot</string>
+    <string name="uprot_dialog_subtitle">Protection requise par le fournisseur</string>
+    <string name="uprot_dialog_description">Le fournisseur protège les liens de streaming via le service Uprot avec captcha. Sélectionnez les images demandées pour continuer.</string>
+    <string name="uprot_dialog_instruction">Sélectionnez toutes les images avec %1$s</string>
+    <string name="uprot_dialog_instruction_default">Sélectionnez toutes les images demandées</string>
+    <string name="uprot_dialog_error_empty">Sélectionnez au moins une image avant de continuer</string>
+    <string name="uprot_dialog_error_wrong">Sélection incorrecte. Veuillez réessayer.</string>
+    <string name="uprot_btn_verify">Vérifier</string>
+    <string name="uprot_btn_cancel">Annuler</string>
 </resources>

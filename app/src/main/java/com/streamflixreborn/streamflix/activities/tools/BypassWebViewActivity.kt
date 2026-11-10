@@ -8,11 +8,13 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -29,13 +31,96 @@ import com.streamflixreborn.streamflix.utils.AppLanguageManager
 import com.streamflixreborn.streamflix.utils.NetworkClient
 import com.streamflixreborn.streamflix.utils.ThemeManager
 import com.streamflixreborn.streamflix.utils.UserPreferences
+import java.io.ByteArrayInputStream
 
 class BypassWebViewActivity : AppCompatActivity() {
 
     companion object {
+        private const val TAG = "BypassWebViewActivity"
         const val EXTRA_URL = "extra_url"
         const val EXTRA_COOKIE_HEADER = "extra_cookie_header"
         private const val COOKIE_POLL_INTERVAL_MS = 1000L
+
+        private val popupHosts = setOf(
+            "monetag.com",
+            "highperformancecpmgate.com",
+            "alwingulla.com",
+            "deloplen.com",
+            "propu.sh",
+            "onclickprediction.com",
+            "creativecdn.com",
+            "al5sm.com",
+            "nap5k.com",
+            "trade-llama.com",
+            "cdn.redgarto.com",
+            "workdeadlinededicate.com",
+            "pyppo.com",
+            "susanexpectcare.com",
+        )
+
+        private const val POPUP_BLOCKER_SCRIPT = """
+            (function() {
+              if (window.__streamflixPopupBlockerInstalled) return;
+              window.__streamflixPopupBlockerInstalled = true;
+              window.open = function() { return null; };
+              try {
+                window.Notification = {
+                  permission: 'denied',
+                  requestPermission: function() { return Promise.resolve('denied'); }
+                };
+              } catch (e) {}
+              document.addEventListener('click', function(event) {
+                var link = event.target && event.target.closest
+                  ? event.target.closest('a, area') : null;
+                if (!link) return;
+                var href = (link.getAttribute('href') || '').trim();
+                var target = (link.getAttribute('target') || '').toLowerCase();
+                if (target === '_blank' && (!href || href === '#' || href.indexOf('javascript:') === 0)) {
+                  event.preventDefault();
+                  event.stopImmediatePropagation();
+                }
+              }, true);
+              var purge = function(root) {
+                var nodes = root && root.querySelectorAll
+                  ? (root || document).querySelectorAll('*') : [];
+                for (var i = 0; i < nodes.length; i++) {
+                  var el = nodes[i];
+                  if (el.id === 'playerPrepareModal' || el.closest('#playerPrepareModal')) continue;
+                  var text = ((el.id || '') + ' ' + (el.className || '') + ' ' +
+                    (el.getAttribute('aria-label') || '')).toLowerCase();
+                  var isAd = /(popup|popunder|pop-up|interstitial|advertisement|ad-overlay|partner-ad)/.test(text);
+                  var style = window.getComputedStyle(el);
+                  var isFloating = (style.position === 'fixed' || style.position === 'absolute') &&
+                      parseInt(style.zIndex || '0', 10) >= 10;
+                  if (isFloating) {
+                    var content = (el.innerText || '').toLowerCase();
+                    if (isAd || content.includes('download is ready') || content.includes('download in attesa') ||
+                        content.includes('check the installation') || content.includes('reminder (1)')) {
+                      el.remove();
+                    }
+                  } else if (isAd) {
+                    el.remove();
+                  }
+                }
+              };
+              purge(document);
+              try {
+                var observer = new MutationObserver(function(mutations) {
+                  for (var m = 0; m < mutations.length; m++) {
+                    var mutation = mutations[m];
+                    for (var n = 0; n < mutation.addedNodes.length; n++) {
+                      var node = mutation.addedNodes[n];
+                      if (node.nodeType === 1) purge(node);
+                    }
+                  }
+                });
+                observer.observe(document.documentElement || document.body, {
+                  childList: true,
+                  subtree: true
+                });
+              } catch (e) {}
+            })();
+        """
     }
 
     private lateinit var webView: WebView
@@ -143,6 +228,7 @@ class BypassWebViewActivity : AppCompatActivity() {
             allowFileAccess = false
             allowContentAccess = false
             javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
             mediaPlaybackRequiresUserGesture = true
         }
 
@@ -150,10 +236,25 @@ class BypassWebViewActivity : AppCompatActivity() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 progressBar.progress = newProgress
                 progressBar.visibility = if (newProgress in 0..99) View.VISIBLE else View.GONE
+                if (newProgress > 25) {
+                    injectPopupBlocker(view)
+                }
             }
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): WebResourceResponse? {
+                val requestUrl = request?.url?.toString().orEmpty()
+                if (isPopupRequest(requestUrl)) {
+                    Log.d(TAG, "Blocked popup resource: $requestUrl")
+                    return emptyBlockedResponse()
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?,
@@ -163,6 +264,11 @@ class BypassWebViewActivity : AppCompatActivity() {
                 val url = request?.url?.toString().orEmpty()
                 val isMainFrame = request?.isForMainFrame ?: true
                 if (!isMainFrame || url.isBlank()) return false
+
+                if (isPopupRequest(url)) {
+                    Log.d(TAG, "Blocked popup navigation: $url")
+                    return true
+                }
 
                 val scheme = Uri.parse(url).scheme
                 if (scheme == "https" || scheme == "http") {
@@ -184,12 +290,14 @@ class BypassWebViewActivity : AppCompatActivity() {
                 if (isCleaningUp) return
                 progressBar.visibility = View.VISIBLE
                 currentPageUrl = url
+                injectPopupBlocker(view)
                 updateBypassState(url)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 if (isCleaningUp) return
                 currentPageUrl = url
+                injectPopupBlocker(view)
                 updateBypassState(url)
             }
 
@@ -244,6 +352,21 @@ class BypassWebViewActivity : AppCompatActivity() {
             .mapNotNull { candidate -> cookieManager.getCookie(candidate)?.trim() }
             .firstOrNull { it.isNotBlank() }
             .orEmpty()
+    }
+
+    private fun isPopupRequest(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.contains("/tag.min.js") || lower.contains("/tag.js")) return true
+        val host = runCatching { Uri.parse(url).host.orEmpty().lowercase() }.getOrDefault("")
+        return popupHosts.any { host == it || host.endsWith(".$it") }
+    }
+
+    private fun injectPopupBlocker(view: WebView?) {
+        view?.evaluateJavascript(POPUP_BLOCKER_SCRIPT, null)
+    }
+
+    private fun emptyBlockedResponse(): WebResourceResponse {
+        return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
     }
 
 }

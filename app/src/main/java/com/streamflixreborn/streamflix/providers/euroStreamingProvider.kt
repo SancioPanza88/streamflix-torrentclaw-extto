@@ -14,6 +14,7 @@ import com.streamflixreborn.streamflix.models.Video
 import com.streamflixreborn.streamflix.utils.ArtworkRequestHeaders
 import com.streamflixreborn.streamflix.utils.DnsResolver
 import com.streamflixreborn.streamflix.utils.NetworkClient
+import com.streamflixreborn.streamflix.utils.SafegoResolver
 import com.streamflixreborn.streamflix.utils.TmdbUtils
 import com.streamflixreborn.streamflix.utils.UprotResolver
 import okhttp3.OkHttpClient
@@ -71,8 +72,6 @@ object euroStreamingProvider : Provider {
     private val EPISODE_CODE_REGEX = Regex("""\d+(?:&#215;|x|×)\d+""")
     private val GENERIC_EPISODE_TITLE_REGEX = Regex("""^(?i)episod(?:io|e)\s*\d+$""")
     private val LINK_REGEX = Regex("""<a\s+href=["']([^"']+)["'][^>]*>([^<]+)</a>""")
-    private val SAFEGO_URL_REGEX = Regex("""https?://safego\.cc/safe\.php\?url=[^"'\s<>]+""")
-    private val PROCEED_VIDEO_REGEX = Regex("""<a\s+href=["']([^"']+)["'][^>]*>\s*<button[^>]*>\s*Proceed to video""", RegexOption.IGNORE_CASE)
 
     private fun extractPoster(embedded: JSONObject?, content: String): String? {
         val featuredImg = embedded?.optJSONArray("wp:featuredmedia")?.optJSONObject(0)?.optString("source_url")
@@ -713,35 +712,21 @@ object euroStreamingProvider : Provider {
                     }
 
                     when {
-                        // 1. Clicka.cc link (DeltaBit, MixDrop, Turbovid)
-                        href.contains("clicka.cc", ignoreCase = true) -> {
-                            Log.d(TAG, "[SERVERS] Resolving Clicka candidate: host='$rawHost', href='$href'")
-                            val resolvedUrl = resolveClickaUrl(href)
-                            if (!resolvedUrl.isNullOrBlank()) {
-                                val finalHost = when {
-                                    resolvedUrl.contains("deltabit", ignoreCase = true) -> "DeltaBit"
-                                    resolvedUrl.contains("mixdrop", ignoreCase = true) -> "MixDrop"
-                                    resolvedUrl.contains("turbovid", ignoreCase = true) -> "Turbovid"
-                                    else -> rawHost
-                                }
-                                Log.i(TAG, "[SERVERS] Clicka resolved to: $finalHost ($resolvedUrl)")
-                                Video.Server(id = resolvedUrl, name = finalHost, src = resolvedUrl)
-                            } else {
-                                Log.w(TAG, "[SERVERS] Clicka resolution failed for href: '$href'")
-                                null
+                        // 1. Clicka.cc / Safego link (DeltaBit, MixDrop, Turbovid)
+                        SafegoResolver.canHandle(href) -> {
+                            val finalHost = when {
+                                rawHost.contains("deltabit", ignoreCase = true) || href.contains("deltabit", ignoreCase = true) -> "DeltaBit"
+                                rawHost.contains("mixdrop", ignoreCase = true) || href.contains("mixdrop", ignoreCase = true) -> "MixDrop"
+                                rawHost.contains("turbovid", ignoreCase = true) || href.contains("turbovid", ignoreCase = true) -> "Turbovid"
+                                else -> rawHost
                             }
+                            Log.d(TAG, "[SERVERS] Discovered Clicka/Safego candidate: host='$finalHost', href='$href'")
+                            Video.Server(id = href, name = finalHost, src = href)
                         }
                         // 2. MaxStream / Uprot.net link
                         href.contains("uprot.net", ignoreCase = true) || lowerHost.contains("maxstream") || href.contains("maxstream", ignoreCase = true) -> {
-                            Log.d(TAG, "[SERVERS] Resolving MaxStream candidate: host='$rawHost', href='$href'")
-                            val finalMaxstream = UprotResolver.resolve(href)
-                            if (!finalMaxstream.isNullOrBlank()) {
-                                Log.i(TAG, "[SERVERS] MaxStream resolved to: $finalMaxstream")
-                                Video.Server(id = finalMaxstream, name = "MaxStream", src = finalMaxstream)
-                            } else {
-                                Log.w(TAG, "[SERVERS] MaxStream resolution failed for href: '$href'")
-                                null
-                            }
+                            Log.d(TAG, "[SERVERS] Discovered MaxStream/Uprot candidate: host='$rawHost', href='$href'")
+                            Video.Server(id = href, name = "MaxStream", src = href)
                         }
                         else -> {
                             Log.d(TAG, "[SERVERS] Skipping unsupported candidate: host='$rawHost', href='$href'")
@@ -756,72 +741,20 @@ object euroStreamingProvider : Provider {
         return servers
     }
 
-    // RESOLUTION OF CLICKA.CC -> SAFEGO -> NO-CAPTCHA -> FINAL HOST
-    private fun resolveClickaUrl(clickaUrl: String): String? {
-        return try {
-            // Step 1: Request clicka.cc with redirects disabled to capture Location header to safego.cc
-            val req1 = Request.Builder()
-                .url(clickaUrl)
-                .header("User-Agent", USER_AGENT)
-                .header("Referer", baseUrl)
-                .build()
-
-            var safegoUrl: String? = null
-            noRedirectClient.newCall(req1).execute().use { resp ->
-                val loc = resp.header("Location")
-                if (!loc.isNullOrBlank() && loc.contains("safego.cc")) {
-                    safegoUrl = loc
-                } else {
-                    val body = resp.body?.string().orEmpty()
-                    val m = SAFEGO_URL_REGEX.find(body)
-                    safegoUrl = m?.value
-                }
-            }
-
-            if (safegoUrl.isNullOrBlank()) {
-                Log.w(TAG, "Unable to find safego URL from $clickaUrl")
-                return null
-            }
-
-            // Step 2: Replace safe.php with safe.php_no_captcha.php
-            val noCaptchaUrl = safegoUrl!!.replace("safe.php", "safe.php_no_captcha.php")
-
-            // Step 3: Request safe.php_no_captcha.php and extract "Proceed to video" button
-            val reqSafe = Request.Builder()
-                .url(noCaptchaUrl)
-                .header("User-Agent", USER_AGENT)
-                .header("Referer", clickaUrl)
-                .build()
-
-            val safeHtml = httpClient.newCall(reqSafe).execute().use { it.body?.string().orEmpty() }
-
-            val proceedUrl = PROCEED_VIDEO_REGEX.find(safeHtml)?.groupValues?.getOrNull(1)
-            if (proceedUrl.isNullOrBlank()) {
-                Log.w(TAG, "Proceed to video button not found in $noCaptchaUrl")
-                return null
-            }
-
-            // Step 4: If link is still clicka.cc (e.g. adelta), follow the final redirect
-            if (proceedUrl.contains("clicka.cc", ignoreCase = true)) {
-                val reqAdelta = Request.Builder()
-                    .url(proceedUrl)
-                    .header("User-Agent", USER_AGENT)
-                    .header("Referer", noCaptchaUrl)
-                    .build()
-
-                noRedirectClient.newCall(reqAdelta).execute().use { resp ->
-                    resp.header("Location")?.takeIf { it.isNotBlank() } ?: proceedUrl
-                }
-            } else {
-                proceedUrl
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error resolving clicka.cc ($clickaUrl): ${e.message}")
-            null
-        }
-    }
-
     override suspend fun getVideo(server: Video.Server): Video {
-        return Extractor.extract(server.src, server)
+        val targetUrl = when {
+            SafegoResolver.canHandle(server.src) -> {
+                Log.i(TAG, "Resolving Safego/Clicka server URL: ${server.src}")
+                SafegoResolver.resolve(server.src)
+                    ?: throw Exception("Safego resolution cancelled or failed")
+            }
+            UprotResolver.canHandle(server.src) -> {
+                Log.i(TAG, "Resolving Uprot server URL: ${server.src}")
+                UprotResolver.resolve(server.src)
+                    ?: throw Exception("Uprot resolution cancelled or failed")
+            }
+            else -> server.src
+        }
+        return Extractor.extract(targetUrl, server.copy(src = targetUrl))
     }
 }

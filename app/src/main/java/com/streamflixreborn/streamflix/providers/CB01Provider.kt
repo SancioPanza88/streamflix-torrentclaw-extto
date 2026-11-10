@@ -616,8 +616,7 @@ object CB01Provider : Provider {
         val in3dSection: Boolean
     )
 
-    private suspend fun resolveServerLink(href: String, baseName: String): String? {
-        val lowerName = baseName.lowercase()
+    private suspend fun resolveServerLink(href: String): String? {
         return if (href.contains("stayonline.pro", ignoreCase = true)) {
             val stayId = Regex("/l/([A-Za-z0-9]+)/?").find(href)?.groupValues?.getOrNull(1)
             if (!stayId.isNullOrBlank()) {
@@ -637,21 +636,17 @@ object CB01Provider : Provider {
                         } else null
                     } catch (_: Exception) { null }
 
-                    if (!targetUrl.isNullOrBlank()) {
-                        if (lowerName.contains("maxstream")) {
-                            UprotResolver.resolve(targetUrl, isStayOnline = true)
-                        } else {
-                            targetUrl
-                        }
-                    } else null
+                    targetUrl
                 } catch (_: Exception) { null }
             } else null
-        } else if (lowerName.contains("maxstream") || href.contains("uprot.net", ignoreCase = true)) {
-            UprotResolver.resolve(href)
         } else {
             href
         }
     }
+
+    private fun List<Video.Server>.prioritizeDirectServers(): List<Video.Server> =
+        distinctBy { it.src }
+            .sortedBy { UprotResolver.canHandle(it.src) || it.name.contains("maxstream", ignoreCase = true) }
 
     override suspend fun getServers(id: String, videoType: Video.Type): List<Video.Server> {
         return when (videoType) {
@@ -694,7 +689,7 @@ object CB01Provider : Provider {
                 val resolvedList = coroutineScope {
                     candidates.map { candidate ->
                         async(Dispatchers.IO) {
-                            val resolvedUrl = resolveServerLink(candidate.href, candidate.baseName)
+                            val resolvedUrl = resolveServerLink(candidate.href)
                             if (!resolvedUrl.isNullOrBlank()) {
                                 val labeled = when {
                                     candidate.in3dSection && !candidate.baseName.endsWith("3D", true) -> "${candidate.baseName} 3D"
@@ -719,17 +714,13 @@ object CB01Provider : Provider {
                     }
                 }
 
-                (hdServers + sdServers + servers3D).distinctBy { it.src }
+                (hdServers + sdServers + servers3D).prioritizeDirectServers()
             }
             is Video.Type.Episode -> {
                 if (id.contains("#epUrl=")) {
                     val watchUrl = id.substringAfter("#epUrl=")
-                    val servers = mutableListOf<Video.Server>()
-                    val finalMaxstream = UprotResolver.resolve(watchUrl, isStayOnline = watchUrl.contains("stayonline.pro"))
-                    if (!finalMaxstream.isNullOrBlank()) {
-                        servers.add(Video.Server(id = finalMaxstream, name = "Maxstream", src = finalMaxstream))
-                    }
-                    return servers
+                    val finalUrl = resolveServerLink(watchUrl) ?: watchUrl
+                    return listOf(Video.Server(id = finalUrl, name = "Maxstream", src = finalUrl))
                 }
 
                 val showId = id.substringBefore("#s")
@@ -760,7 +751,7 @@ object CB01Provider : Provider {
                 val servers = coroutineScope {
                     rawLinks.map { (href, name) ->
                         async(Dispatchers.IO) {
-                            val resolvedUrl = resolveServerLink(href, name)
+                            val resolvedUrl = resolveServerLink(href)
                             if (!resolvedUrl.isNullOrBlank()) {
                                 val finalName = when {
                                     name.lowercase().contains("mixdrop") -> "Mixdrop"
@@ -773,12 +764,18 @@ object CB01Provider : Provider {
                     }.awaitAll().filterNotNull()
                 }
 
-                servers.distinctBy { it.src }
+                servers.prioritizeDirectServers()
             }
         }
     }
 
     override suspend fun getVideo(server: Video.Server): Video {
-        return Extractor.extract(server.src, server)
+        val targetUrl = if (UprotResolver.canHandle(server.src)) {
+            UprotResolver.resolve(server.src)
+                ?: throw Exception("Uprot resolution cancelled or failed")
+        } else {
+            server.src
+        }
+        return Extractor.extract(targetUrl, server.copy(src = targetUrl))
     }
 }

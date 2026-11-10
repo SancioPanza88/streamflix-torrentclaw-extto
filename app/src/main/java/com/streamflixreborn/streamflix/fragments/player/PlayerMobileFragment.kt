@@ -1173,8 +1173,15 @@ class PlayerMobileFragment : Fragment() {
             override fun onPlayerError(error: PlaybackException) {
                 super.onPlayerError(error)
                 Log.e("PlayerMobileFragment", "onPlayerError: ", error)
-                
-                val nextServer = servers.getOrNull(servers.indexOf(currentServer) + 1)
+
+                val activeServer = currentServer ?: return
+                val currentUri = player.currentMediaItem?.localConfiguration?.uri
+                if (currentUri == null || currentUri.toString().isEmpty()) {
+                    Log.w("PlayerMobileFragment", "Ignoring onPlayerError for empty/placeholder media item")
+                    return
+                }
+
+                val nextServer = servers.getOrNull(servers.indexOf(activeServer) + 1)
                 if (nextServer != null) {
                     Log.i("PlayerMobileFragment", "Playback failed, trying next server: ${nextServer.name}")
                     viewModel.getVideo(nextServer)

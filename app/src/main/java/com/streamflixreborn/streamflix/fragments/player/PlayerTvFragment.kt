@@ -1258,7 +1258,14 @@ class PlayerTvFragment : Fragment() {
                     super.onPlayerError(error)
                     Log.e("PlayerTvFragment", "onPlayerError: ", error)
 
-                    val nextServer = servers.getOrNull(servers.indexOf(currentServer) + 1)
+                    val activeServer = currentServer ?: return
+                    val currentUri = player.currentMediaItem?.localConfiguration?.uri
+                    if (currentUri == null || currentUri.toString().isEmpty()) {
+                        Log.w("PlayerTvFragment", "Ignoring onPlayerError for empty/placeholder media item")
+                        return
+                    }
+
+                    val nextServer = servers.getOrNull(servers.indexOf(activeServer) + 1)
                     if (nextServer != null) {
                         Log.i("PlayerTvFragment", "Playback failed, trying next server: ${nextServer.name}")
                         viewModel.getVideo(nextServer)

@@ -668,4 +668,25 @@
     <string name="settings_vavoo_domain_next">نطاق Vavoo التالي</string>
     <string name="settings_vavoo_domain_next_summary">تجربة نطاق Vavoo المعروف التالي وحفظ أول نطاق يعمل</string>
     <string name="settings_vavoo_domain_next_updated">تم تغيير نطاق Vavoo إلى: %1$s</string>
+
+    <!-- SafeGo Captcha Resolver -->
+    <string name="safego_dialog_title">إلغاء قفل رابط SafeGo</string>
+    <string name="safego_dialog_subtitle">حماية مطلوبة من قبل المزود</string>
+    <string name="safego_dialog_description">يقوم المزود بحماية روابط البث عبر خدمة SafeGo باستخدام كلمة التحقق. أدخل الأرقام الموضحة في الصورة للمتابعة.</string>
+    <string name="safego_input_hint">الرمز الرقمي</string>
+    <string name="safego_error_empty_code">الرجاء إدخال الرمز قبل المتابعة</string>
+    <string name="safego_error_wrong_code">رمز غير صحيح. يرجى المحاولة مرة أخرى.</string>
+    <string name="safego_btn_proceed">الانتقال إلى الفيديو</string>
+    <string name="safego_btn_cancel">إلغاء</string>
+
+    <!-- Uprot Captcha Resolver -->
+    <string name="uprot_dialog_title">إلغاء قفل رابط Uprot</string>
+    <string name="uprot_dialog_subtitle">حماية مطلوبة من قبل المزود</string>
+    <string name="uprot_dialog_description">يقوم المزود بحماية روابط البث عبر خدمة Uprot باستخدام كلمة التحقق. حدد الصور المطلوبة للمتابعة.</string>
+    <string name="uprot_dialog_instruction">حدد جميع الصور التي تحتوي على %1$s</string>
+    <string name="uprot_dialog_instruction_default">حدد جميع الصور المطلوبة</string>
+    <string name="uprot_dialog_error_empty">يرجى تحديد صورة واحدة على الأقل قبل المتابعة</string>
+    <string name="uprot_dialog_error_wrong">تحديد غير صحيح. يرجى المحاولة مرة أخرى.</string>
+    <string name="uprot_btn_verify">تحقق</string>
+    <string name="uprot_btn_cancel">إلغاء</string>
 </resources>

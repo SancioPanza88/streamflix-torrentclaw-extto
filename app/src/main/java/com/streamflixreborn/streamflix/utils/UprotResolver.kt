@@ -1,22 +1,49 @@
 package com.streamflixreborn.streamflix.utils
 
+import android.app.AlertDialog
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import com.streamflixreborn.streamflix.R
 import com.streamflixreborn.streamflix.StreamFlixApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import java.security.MessageDigest
+import kotlin.coroutines.resume
 
 object UprotResolver {
 
@@ -30,9 +57,9 @@ object UprotResolver {
     private var cachedMaxstreamEmbedBase: String? = null
 
     @Volatile
-    private var videoIdToUprotMap = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+    private var videoIdToUprotMap = ConcurrentHashMap<String, Pair<String, String>>()
 
-    private val resolvedUprotCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+    private val resolvedUprotCache = ConcurrentHashMap<String, Pair<String, Long>>()
     private const val RESOLVE_CACHE_TTL_MS = 10 * 60 * 1000L // 10 min TTL
 
     private val apiLock = Any()
@@ -45,6 +72,21 @@ object UprotResolver {
     private const val DIRECT_REFRESH_COOLDOWN_MS = 1 * 60 * 1000L // 1 minute cooldown to avoid spamming remote config
 
     private const val CONFIG_CACHE_TTL_MS = 5 * 60 * 1000L // 5 minutes TTL for remote uprot.enc
+
+    private val dialogMutex = Mutex()
+
+    data class UpCaptchaChallenge(
+        val keyword: String,
+        val instruction: String,
+        val payloadParamName: String,
+        val cells: List<UpCaptchaCell>,
+        val extraInputs: Map<String, String>
+    )
+
+    data class UpCaptchaCell(
+        val index: String,
+        val bitmap: Bitmap
+    )
 
     data class Config(
         val version: Int,
@@ -90,9 +132,26 @@ object UprotResolver {
     private val httpClient by lazy {
         OkHttpClient.Builder()
             .dns(DnsResolver.doh)
+            .cookieJar(NetworkClient.cookieJar)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .build()
+    }
+
+    private val noRedirectClient by lazy {
+        OkHttpClient.Builder()
+            .dns(DnsResolver.doh)
+            .cookieJar(NetworkClient.cookieJar)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    fun canHandle(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("uprot.net") || lower.contains("/msf/") || lower.contains("/msfi/")
     }
 
     /**
@@ -100,14 +159,13 @@ object UprotResolver {
      * Supports full URLs (e.g. /msf/..., /mse/..., /msfi/...) and raw IDs.
      * Set [isStayOnline] to true if the Uprot link originated from StayOnline, which uses apiType "msi".
      */
-    fun resolve(urlOrId: String, isStayOnline: Boolean = false, forcedApiType: String? = null): String? {
-        Log.d(TAG, "resolve() called with urlOrId='$urlOrId', isStayOnline=$isStayOnline")
-
-        val uprotConfig = getConfig()
-        if (uprotConfig?.uprotEnabled == false) {
-            Log.w(TAG, "resolve(): Uprot resolution is disabled by remote config (uprotEnabled=false)")
-            return null
-        }
+    suspend fun resolve(
+        urlOrId: String,
+        isStayOnline: Boolean = false,
+        forcedApiType: String? = null,
+        allowInteractive: Boolean = true
+    ): String? {
+        Log.d(TAG, "resolve() called with urlOrId='$urlOrId', isStayOnline=$isStayOnline, allowInteractive=$allowInteractive")
 
         if (urlOrId.contains("/msd/", ignoreCase = true)) {
             Log.d(TAG, "Ignoring MaxStream download link (/msd/): $urlOrId")
@@ -142,6 +200,8 @@ object UprotResolver {
         Log.d(TAG, "Extracted uprotId='$uprotId', apiType='$apiType'")
         val cacheKey = "$uprotId|$apiType"
         val cached = resolvedUprotCache[cacheKey]
+        val uprotConfig = getConfig()
+
         if (cached != null) {
             val (cachedUrl, timestamp) = cached
             val cachedVideoId = cachedUrl.substringAfterLast("/")
@@ -156,14 +216,49 @@ object UprotResolver {
             }
         }
 
-        val result = callUprotApi(uprotId, apiType)
-        if (result != null) {
-            resolvedUprotCache[cacheKey] = Pair(result, System.currentTimeMillis())
-            Log.d(TAG, "resolve() succeeded -> $result")
+        // 1. Try remote API resolution if enabled in uprot.enc
+        if (uprotConfig?.uprotEnabled != false) {
+            Log.d(TAG, "resolve(): Remote Uprot API is enabled in config, attempting API resolution...")
+            val apiResult = withContext(Dispatchers.IO) { callUprotApi(uprotId, apiType) }
+            if (!apiResult.isNullOrBlank()) {
+                resolvedUprotCache[cacheKey] = Pair(apiResult, System.currentTimeMillis())
+                Log.d(TAG, "resolve() API resolution succeeded -> $apiResult")
+                return apiResult
+            }
+            Log.w(TAG, "resolve(): Remote Uprot API failed to resolve uprotId='$uprotId'")
         } else {
-            Log.w(TAG, "resolve() failed to produce a valid video link for uprotId='$uprotId'")
+            Log.d(TAG, "resolve(): Remote Uprot API resolution is disabled in config (uprotEnabled=false)")
         }
-        return result
+
+        // 2. If API is disabled or failed, fallback to interactive UPCaptcha resolver
+        if (!allowInteractive) {
+            Log.d(TAG, "resolve(): Interactive UPCaptcha resolution disallowed for this call")
+            return null
+        }
+
+        val targetUprotUrl = when {
+            urlOrId.startsWith("http://", ignoreCase = true) || urlOrId.startsWith("https://", ignoreCase = true) -> {
+                if (urlOrId.contains("uprot.net", ignoreCase = true)) {
+                    urlOrId
+                } else if (isStayOnline || apiType == "msi" || urlOrId.contains("/msfi/")) {
+                    "https://uprot.net/msfi/$uprotId"
+                } else {
+                    "https://uprot.net/msf/$uprotId"
+                }
+            }
+            isStayOnline || apiType == "msi" -> "https://uprot.net/msfi/$uprotId"
+            else -> "https://uprot.net/msf/$uprotId"
+        }
+
+        Log.d(TAG, "resolve(): Falling back to UPCaptcha resolver with URL: $targetUprotUrl")
+        val captchaResult = resolveWithUpCaptcha(targetUprotUrl, uprotId, apiType)
+        if (!captchaResult.isNullOrBlank()) {
+            resolvedUprotCache[cacheKey] = Pair(captchaResult, System.currentTimeMillis())
+            Log.d(TAG, "resolve() UPCaptcha resolution succeeded -> $captchaResult")
+        } else {
+            Log.w(TAG, "resolve() UPCaptcha resolution was not completed or cancelled")
+        }
+        return captchaResult
     }
 
     /**
@@ -1310,7 +1405,7 @@ object UprotResolver {
      * Called when Maxstream indicates the video was expired or deleted.
      * Refreshes uprot.enc from remote and re-resolves the uprot ID with the new user-agent/config.
      */
-    fun reResolveOnExpired(videoId: String): String? {
+    suspend fun reResolveOnExpired(videoId: String): String? {
         Log.w(TAG, "reResolveOnExpired() triggered for videoId='$videoId'")
         val refreshed = refreshConfig()
         if (refreshed != null) {
@@ -1322,7 +1417,7 @@ object UprotResolver {
         }
         resolvedUprotCache.remove("$uprotId|$apiType")
 
-        val newUrl = callUprotApi(uprotId, apiType)
+        val newUrl = resolve(uprotId, isStayOnline = (apiType == "msi"), forcedApiType = apiType)
         if (newUrl.isNullOrBlank()) {
             Log.w(TAG, "reResolveOnExpired(): Re-resolution produced null or empty URL")
             resolvedUprotCache.remove("$uprotId|$apiType")
@@ -1337,5 +1432,931 @@ object UprotResolver {
         resolvedUprotCache["$uprotId|$apiType"] = Pair(newUrl, System.currentTimeMillis())
         Log.i(TAG, "reResolveOnExpired() succeeded -> $newUrl")
         return newUrl
+    }
+
+    private suspend fun resolveWithUpCaptcha(
+        uprotUrl: String,
+        uprotId: String,
+        apiType: String
+    ): String? {
+        val initialHtml = withContext(Dispatchers.IO) { fetchPage(uprotUrl) }
+        if (initialHtml.isBlank()) {
+            Log.w(TAG, "resolveWithUpCaptcha: Failed to fetch initial page from $uprotUrl")
+            return null
+        }
+
+        // Only check if already solved if the UPCaptcha challenge is NOT present on the page
+        if (!initialHtml.contains("upcaptcha-", ignoreCase = true)) {
+            if (isRateLimited(initialHtml)) {
+                Log.w(TAG, "resolveWithUpCaptcha: Initial page returned rate limit exceeded! Skipping Maxstream.")
+                return null
+            }
+
+            val immediateSuccessLink = extractUprotsSuccessLink(initialHtml)
+            if (!immediateSuccessLink.isNullOrBlank()) {
+                Log.i(TAG, "resolveWithUpCaptcha: Already solved or direct success link found: $immediateSuccessLink")
+                return withContext(Dispatchers.IO) {
+                    when (val result = resolveMaxstreamLink(immediateSuccessLink, uprotUrl, uprotId, apiType)) {
+                        is MaxstreamResolveResult.Success -> result.finalEmbedUrl
+                        is MaxstreamResolveResult.NeedsCaptcha -> showUpCaptchaDialog(result.pageUrl, uprotId, apiType, result.challenge)
+                        is MaxstreamResolveResult.RateLimited -> {
+                            Log.w(TAG, "resolveWithUpCaptcha: Maxstream rate limit exceeded for the past hour. Skipping Maxstream.")
+                            null
+                        }
+                        is MaxstreamResolveResult.Failed -> null
+                    }
+                }
+            }
+        }
+
+        val challenge = parseCaptchaPage(initialHtml)
+        if (challenge == null || challenge.cells.isEmpty()) {
+            Log.w(TAG, "resolveWithUpCaptcha: Could not parse challenge from $uprotUrl")
+            return null
+        }
+
+        return showUpCaptchaDialog(uprotUrl, uprotId, apiType, challenge)
+    }
+
+    private fun fetchPage(url: String, referer: String? = null): String {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", NetworkClient.USER_AGENT)
+                .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
+                .build()
+
+            httpClient.newCall(req).execute().use { it.body?.string().orEmpty() }
+        } catch (e: Exception) {
+            Log.e(TAG, "fetchPage error for $url: ${e.message}")
+            ""
+        }
+    }
+
+    private fun parseCaptchaPage(html: String): UpCaptchaChallenge? {
+        if (!html.contains("upcaptcha-", ignoreCase = true)) {
+            return null
+        }
+
+        val keyword = Regex("""class=["']upcaptcha-header["'][\s\S]*?<strong>(.*?)</strong>""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)?.trim()
+            ?: Regex("""<strong>(.*?)</strong>""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)?.trim()
+            ?: ""
+
+        val instruction = Regex("""class=["']upcaptcha-header["'][\s\S]*?<span>(.*?)</span>""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)?.trim()
+            ?: ""
+
+        val payloadParamName = Regex("""name=["'](upcapt_[a-zA-Z0-9_]+)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)
+            ?: Regex("""id=["']upcaptcha-response["'][^>]*name=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)
+            ?: "upcaptcha-response"
+
+        val cellRegex = Regex(
+            """<div[^>]*data-idx=["']?(\d+)["']?[^>]*>[\s\S]*?<img[^>]*src=["']data:image/[^;]+;base64,([A-Za-z0-9+/=]+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+
+        val cells = mutableListOf<UpCaptchaCell>()
+        for (match in cellRegex.findAll(html)) {
+            val idx = match.groupValues[1]
+            val b64 = match.groupValues[2]
+            try {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                if (bitmap != null) {
+                    cells.add(UpCaptchaCell(idx, bitmap))
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error decoding image for idx=$idx: ${e.message}")
+            }
+        }
+
+        val extraInputs = mutableMapOf<String, String>()
+        val formBlock = Regex("""<form[^>]*id=["']upcaptcha-form["'][^>]*>([\s\S]*?)</form>""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1).orEmpty()
+        val inputMatches = Regex("""<input[^>]+type=["']hidden["'][^>]*>""", RegexOption.IGNORE_CASE).findAll(formBlock)
+        for (inputTag in inputMatches) {
+            val tagStr = inputTag.value
+            val name = Regex("""name=["']([^"']+)["']""").find(tagStr)?.groupValues?.getOrNull(1)
+            val value = Regex("""value=["']([^"']*)["']""").find(tagStr)?.groupValues?.getOrNull(1).orEmpty()
+            if (!name.isNullOrBlank() && name != payloadParamName) {
+                extraInputs[name] = value
+            }
+        }
+
+        if (cells.isEmpty()) {
+            Log.w(TAG, "parseCaptchaPage: No image cells found in page")
+            return null
+        }
+
+        return UpCaptchaChallenge(keyword, instruction, payloadParamName, cells, extraInputs)
+    }
+
+    sealed class MaxstreamResolveResult {
+        data class Success(val finalEmbedUrl: String) : MaxstreamResolveResult()
+        data class NeedsCaptcha(val challenge: UpCaptchaChallenge, val pageUrl: String) : MaxstreamResolveResult()
+        object RateLimited : MaxstreamResolveResult()
+        object Failed : MaxstreamResolveResult()
+    }
+
+    private fun isRateLimited(html: String): Boolean {
+        val lower = html.lowercase()
+        return lower.contains("exceeded the access limit") ||
+                lower.contains("limite di accesso per l'ultima ora") ||
+                lower.contains("перевищили ліміт доступу") ||
+                lower.contains("superado el límite de acceso") ||
+                (lower.contains("error-container") && lower.contains("premium.html"))
+    }
+
+    private fun resolveRelativeUrl(baseUrl: String, relativeOrAbsolute: String): String {
+        if (relativeOrAbsolute.startsWith("http://", ignoreCase = true) || relativeOrAbsolute.startsWith("https://", ignoreCase = true)) {
+            return relativeOrAbsolute
+        }
+        return try {
+            val baseUri = java.net.URI(baseUrl)
+            baseUri.resolve(relativeOrAbsolute).toString()
+        } catch (e: Exception) {
+            val cleanRel = if (relativeOrAbsolute.startsWith("/")) relativeOrAbsolute else "/$relativeOrAbsolute"
+            val domain = Regex("""^(https?://[^/]+)""").find(baseUrl)?.groupValues?.get(1) ?: baseUrl
+            "$domain$cleanRel"
+        }
+    }
+
+    private fun extractVideoIdFromHtml(html: String): String? {
+        val pattern1 = Regex("""/(?:freeswatc3e|watch|embed-)([a-zA-Z0-9_-]{8,20})""", RegexOption.IGNORE_CASE)
+        pattern1.find(html)?.let { return it.groupValues[1] }
+
+        val pattern2 = Regex("""https?://[a-zA-Z0-9.-]*(?:maxstream|maxsun)[a-zA-Z0-9.-]*/(?:[a-zA-Z0-9_.-]+/)*([a-z0-9]{12})(?:/|["'\s?#]|$)""", RegexOption.IGNORE_CASE)
+        pattern2.find(html)?.let { return it.groupValues[1] }
+
+        return null
+    }
+
+    private fun submitUpCaptcha(
+        uprotUrl: String,
+        payloadParamName: String,
+        selectedIndices: List<String>,
+        extraInputs: Map<String, String>
+    ): String {
+        return try {
+            val bodyBuilder = FormBody.Builder()
+            val indicesValue = selectedIndices.sortedBy { it.toIntOrNull() ?: 0 }.joinToString(",")
+            bodyBuilder.add(payloadParamName, indicesValue)
+
+            for ((k, v) in extraInputs) {
+                bodyBuilder.add(k, v)
+            }
+
+            val origin = try {
+                val uri = java.net.URI(uprotUrl)
+                "${uri.scheme}://${uri.host}"
+            } catch (e: Exception) {
+                "https://uprot.net"
+            }
+
+            val req = Request.Builder()
+                .url(uprotUrl)
+                .header("User-Agent", NetworkClient.USER_AGENT)
+                .header("Referer", uprotUrl)
+                .header("Origin", origin)
+                .post(bodyBuilder.build())
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                resp.body?.string().orEmpty()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "submitUpCaptcha error: ${e.message}")
+            ""
+        }
+    }
+
+    private fun extractUprotsSuccessLink(html: String): String? {
+        // 1. Look for element with id="buttok"
+        val buttokTagMatch = Regex("""<[^>]+id=["']buttok["'][^>]*>""", RegexOption.IGNORE_CASE).find(html)
+        if (buttokTagMatch != null) {
+            val tagStr = buttokTagMatch.value
+
+            // 1a. Base64 encoded URL in atob('...')
+            val atobMatch = Regex("""atob\(["']([a-zA-Z0-9+/=]+)["']\)""").find(tagStr)
+            if (atobMatch != null) {
+                try {
+                    val decodedBytes = Base64.decode(atobMatch.groupValues[1], Base64.DEFAULT)
+                    val decoded = String(decodedBytes, Charsets.UTF_8).trim()
+                    if (decoded.startsWith("http", ignoreCase = true) || decoded.startsWith("/")) {
+                        Log.d(TAG, "extractUprotsSuccessLink: Successfully extracted atob URL from #buttok: $decoded")
+                        return decoded
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to decode atob string in #buttok: ${e.message}")
+                }
+            }
+
+            // 1b. Check for href="..."
+            val hrefMatch = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(tagStr)
+            if (hrefMatch != null) {
+                val href = hrefMatch.groupValues[1].trim()
+                Log.d(TAG, "extractUprotsSuccessLink: Successfully extracted href from #buttok: $href")
+                return href
+            }
+
+            // 1c. Check for onclick direct url
+            val onclickMatch = Regex("""onclick=["'].*?(https?://[^"'\s]+).*?["']""", RegexOption.IGNORE_CASE).find(tagStr)
+            if (onclickMatch != null) {
+                val onclickUrl = onclickMatch.groupValues[1].trim()
+                Log.d(TAG, "extractUprotsSuccessLink: Successfully extracted onclick URL from #buttok: $onclickUrl")
+                return onclickUrl
+            }
+        }
+
+        // 2. Base64 atob URL in any context associated with buttok
+        val atobGeneralMatch = Regex("""id=["']buttok["'][\s\S]*?atob\(["']([a-zA-Z0-9+/=]+)["']\)""", RegexOption.IGNORE_CASE).find(html)
+        if (atobGeneralMatch != null) {
+            try {
+                val decodedBytes = Base64.decode(atobGeneralMatch.groupValues[1], Base64.DEFAULT)
+                val decoded = String(decodedBytes, Charsets.UTF_8).trim()
+                if (decoded.startsWith("http", ignoreCase = true) || decoded.startsWith("/")) {
+                    Log.d(TAG, "extractUprotsSuccessLink: Successfully extracted general atob URL for #buttok: $decoded")
+                    return decoded
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to decode general atob string: ${e.message}")
+            }
+        }
+
+        // 3. Fallback: Any <a> tag containing buttok in attributes or inner content
+        val aTags = Regex(
+            """<a\s+([^>]*?)>([\s\S]*?)</a>""",
+            RegexOption.IGNORE_CASE
+        ).findAll(html)
+
+        for (match in aTags) {
+            val fullTag = match.groupValues[1] + " " + match.groupValues[2]
+            if (fullTag.contains("buttok", ignoreCase = true)) {
+                val href = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(match.groupValues[1])?.groupValues?.get(1)?.trim()
+                if (!href.isNullOrBlank()) {
+                    Log.d(TAG, "extractUprotsSuccessLink: Successfully extracted href from fallback #buttok <a> tag: $href")
+                    return href
+                }
+            }
+        }
+
+        return null
+    }
+
+    private fun resolveMaxstreamLink(
+        initialUprotsUrl: String,
+        initialReferer: String,
+        uprotId: String,
+        apiType: String
+    ): MaxstreamResolveResult {
+        val uprotConfig = getConfig()
+
+        fun buildResultForVideoId(videoId: String, fallbackBase: String? = null): MaxstreamResolveResult {
+            if (uprotConfig?.isBlockedVideoId(videoId) == true) {
+                Log.w(TAG, "UPCaptcha resolved blacklisted/honeypot videoId='$videoId'! Rejecting.")
+                return MaxstreamResolveResult.Failed
+            }
+            val embedBase = getMaxstreamEmbedBase()?.takeIf { it.isNotBlank() }
+                ?: fallbackBase?.takeIf { it.isNotBlank() }
+                ?: run {
+                    Log.w(TAG, "Cannot format Maxstream URL for videoId='$videoId': embedBase is not available")
+                    return MaxstreamResolveResult.Failed
+                }
+            videoIdToUprotMap[videoId] = Pair(uprotId, apiType)
+            val base = if (embedBase.endsWith("/")) embedBase else "$embedBase/"
+            val finalUrl = "$base$videoId"
+            Log.i(TAG, "Constructed final Maxstream embed URL: $finalUrl")
+            return MaxstreamResolveResult.Success(finalUrl)
+        }
+
+        var currentUrl = initialUprotsUrl
+        var currentReferer = initialReferer
+        var hops = 0
+
+        while (hops < 5) {
+            hops++
+            Log.d(TAG, "Requesting Maxstream uprots URL (hop=$hops): $currentUrl")
+            val req = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", NetworkClient.USER_AGENT)
+                .header("Referer", currentReferer)
+                .build()
+
+            var nextLocation: String? = null
+            var responseBody = ""
+
+            try {
+                noRedirectClient.newCall(req).execute().use { resp ->
+                    val loc = resp.header("Location")
+                    Log.d(TAG, "Uprots hop=$hops status=${resp.code}, Location='$loc'")
+                    if (!loc.isNullOrBlank()) {
+                        nextLocation = resolveRelativeUrl(currentUrl, loc)
+                    } else {
+                        responseBody = resp.body?.string().orEmpty()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error on noRedirectClient for $currentUrl: ${e.message}")
+            }
+
+            // If 302 location was found
+            if (!nextLocation.isNullOrBlank()) {
+                val loc = nextLocation!!
+                val videoId = extractMaxstreamVideoId(loc)
+                if (!videoId.isNullOrBlank()) {
+                    Log.i(TAG, "Extracted Maxstream videoId='$videoId' from Location: $loc")
+                    val fallbackBase = runCatching {
+                        val baseUri = java.net.URI(loc)
+                        if (!baseUri.scheme.isNullOrBlank() && !baseUri.host.isNullOrBlank()) {
+                            "${baseUri.scheme}://${baseUri.host}/"
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                    return buildResultForVideoId(videoId, fallbackBase)
+                }
+
+                currentReferer = currentUrl
+                currentUrl = loc
+                continue
+            }
+
+            // If 200 OK without Location header, inspect responseBody
+            if (responseBody.isNotBlank()) {
+                // Check if rate limited
+                if (isRateLimited(responseBody)) {
+                    Log.w(TAG, "Maxstream returned rate limit exceeded! Aborting Maxstream resolution.")
+                    return MaxstreamResolveResult.RateLimited
+                }
+
+                // Check if the landing page presents a secondary UPCaptcha challenge
+                val secondaryChallenge = parseCaptchaPage(responseBody)?.takeIf { it.cells.isNotEmpty() }
+                if (secondaryChallenge != null) {
+                    Log.i(TAG, "Page $currentUrl presented a secondary UPCaptcha challenge!")
+                    return MaxstreamResolveResult.NeedsCaptcha(secondaryChallenge, currentUrl)
+                }
+
+                // Check for nested #buttok link
+                val nestedButtonLink = extractUprotsSuccessLink(responseBody)
+                if (!nestedButtonLink.isNullOrBlank() && nestedButtonLink != currentUrl) {
+                    val resolvedNested = resolveRelativeUrl(currentUrl, nestedButtonLink)
+                    Log.d(TAG, "Discovered nested #buttok link in response: $resolvedNested")
+                    currentReferer = currentUrl
+                    currentUrl = resolvedNested
+                    continue
+                }
+
+                // Check for JavaScript redirect
+                val jsRedirect = Regex(
+                    """(?:window\.|document\.)?location(?:\.href|\.replace)?\s*=\s*["']([^"']+)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(responseBody)?.groupValues?.get(1)?.trim()
+                if (!jsRedirect.isNullOrBlank() && jsRedirect != currentUrl) {
+                    val resolved = resolveRelativeUrl(currentUrl, jsRedirect)
+                    Log.d(TAG, "Discovered JS redirect in response: $resolved")
+                    currentReferer = currentUrl
+                    currentUrl = resolved
+                    continue
+                }
+
+                // Check for Meta refresh redirect
+                val metaRefresh = Regex(
+                    """<meta\s+[^>]*http-equiv=["']refresh["'][^>]*content=["'][^"']*url=([^"'>\s]+)""",
+                    RegexOption.IGNORE_CASE
+                ).find(responseBody)?.groupValues?.get(1)?.trim()
+                if (!metaRefresh.isNullOrBlank() && metaRefresh != currentUrl) {
+                    val resolved = resolveRelativeUrl(currentUrl, metaRefresh)
+                    Log.d(TAG, "Discovered meta refresh redirect: $resolved")
+                    currentReferer = currentUrl
+                    currentUrl = resolved
+                    continue
+                }
+
+                // Check for video ID directly in HTML body
+                val directVideoId = extractVideoIdFromHtml(responseBody)
+                if (!directVideoId.isNullOrBlank()) {
+                    Log.i(TAG, "Extracted Maxstream videoId='$directVideoId' directly from body HTML")
+                    return buildResultForVideoId(directVideoId)
+                }
+            }
+
+            val bodySnippet = responseBody.take(800).replace("\r", " ").replace("\n", " ").trim()
+            Log.w(TAG, "Failed to determine redirect URL from $currentUrl on hop=$hops, body preview: $bodySnippet")
+            break
+        }
+        return MaxstreamResolveResult.Failed
+    }
+
+    private fun extractMaxstreamVideoId(url: String): String? {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        val segments = uri.path.split("/").filter { it.isNotBlank() }
+        if (segments.size >= 2) {
+            val candidate = segments[1]
+            if (candidate.matches(Regex("^[a-zA-Z0-9_-]{8,20}$"))) {
+                return candidate
+            }
+        }
+        return segments.firstOrNull { it.matches(Regex("^[a-z0-9]{12}$")) }
+    }
+
+    private suspend fun showUpCaptchaDialog(
+        uprotUrl: String,
+        uprotId: String,
+        apiType: String,
+        initialChallenge: UpCaptchaChallenge
+    ): String? = withContext(Dispatchers.Main) {
+        val activity = StreamFlixApp.currentActivity
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            Log.e(TAG, "showUpCaptchaDialog: No active Activity available")
+            return@withContext null
+        }
+
+        dialogMutex.withLock {
+            suspendCancellableCoroutine { continuation ->
+                val density = activity.resources.displayMetrics.density
+                var currentChallenge = initialChallenge
+                var currentTargetUrl = uprotUrl
+                val selectedIndices = mutableSetOf<String>()
+
+                val dialogLayout = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding((14 * density).toInt(), (10 * density).toInt(), (14 * density).toInt(), (12 * density).toInt())
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    clipChildren = false
+                    clipToPadding = false
+                }
+
+                val title = TextView(activity).apply {
+                    text = activity.getString(R.string.uprot_dialog_title)
+                    textSize = 15f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    setPadding(0, 0, 0, (2 * density).toInt())
+                }
+                dialogLayout.addView(title)
+
+                val subtitle = TextView(activity).apply {
+                    text = activity.getString(R.string.uprot_dialog_subtitle)
+                    textSize = 11f
+                    setTextColor(Color.parseColor("#4CAF50"))
+                    gravity = Gravity.CENTER
+                    setPadding(0, 0, 0, (2 * density).toInt())
+                }
+                dialogLayout.addView(subtitle)
+
+                val description = TextView(activity).apply {
+                    text = activity.getString(R.string.uprot_dialog_description)
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor("#CCCCCC"))
+                    gravity = Gravity.CENTER
+                    maxWidth = (260 * density).toInt()
+                    setPadding(0, 0, 0, (8 * density).toInt())
+                }
+                dialogLayout.addView(description)
+
+                val headerBanner = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#4a90e2"))
+                        cornerRadius = 6 * density
+                    }
+                    setPadding((10 * density).toInt(), (6 * density).toInt(), (10 * density).toInt(), (6 * density).toInt())
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        setMargins(0, 0, 0, (6 * density).toInt())
+                    }
+                }
+
+                val instructionText = TextView(activity).apply {
+                    text = if (currentChallenge.keyword.isNotBlank()) {
+                        activity.getString(R.string.uprot_dialog_instruction, currentChallenge.keyword.uppercase())
+                    } else {
+                        activity.getString(R.string.uprot_dialog_instruction_default)
+                    }
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                }
+                headerBanner.addView(instructionText)
+                dialogLayout.addView(headerBanner)
+
+                val errorText = TextView(activity).apply {
+                    textSize = 11f
+                    setTextColor(Color.parseColor("#FF5252"))
+                    setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    visibility = View.GONE
+                    setPadding(0, 0, 0, (4 * density).toInt())
+                }
+                dialogLayout.addView(errorText)
+
+                val gridContainer = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    clipChildren = false
+                    clipToPadding = false
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                dialogLayout.addView(gridContainer)
+
+                val buttonLayout = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                    clipChildren = false
+                    clipToPadding = false
+                    setPadding((4 * density).toInt(), (8 * density).toInt(), (4 * density).toInt(), (4 * density).toInt())
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                }
+
+                val progressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleSmall).apply {
+                    visibility = View.GONE
+                    val pSize = (24 * density).toInt()
+                    layoutParams = LinearLayout.LayoutParams(pSize, pSize).apply {
+                        setMargins(0, 0, (10 * density).toInt(), 0)
+                    }
+                }
+                buttonLayout.addView(progressBar)
+
+                val cancelBtnId = View.generateViewId()
+                val verifyBtnId = View.generateViewId()
+
+                fun createActionButton(
+                    btnId: Int,
+                    label: String,
+                    textColorHex: String,
+                    bold: Boolean,
+                    normalColorHex: String,
+                    focusedColorHex: String,
+                    endMarginDp: Int
+                ): Button {
+                    fun buildBg(focused: Boolean) = GradientDrawable().apply {
+                        setColor(Color.parseColor(if (focused) focusedColorHex else normalColorHex))
+                        if (focused) setStroke((2.5f * density).toInt(), Color.WHITE)
+                        cornerRadius = 6 * density
+                    }
+                    return Button(activity).apply {
+                        id = btnId
+                        text = label
+                        textSize = 12f
+                        if (bold) setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor(textColorHex))
+                        isFocusable = true
+                        background = buildBg(false)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            (34 * density).toInt()
+                        ).apply {
+                            setMargins(0, 0, (endMarginDp * density).toInt(), 0)
+                        }
+                        setOnFocusChangeListener { _, hasFocus ->
+                            background = buildBg(hasFocus)
+                            scaleX = if (hasFocus) 1.05f else 1.0f
+                            scaleY = if (hasFocus) 1.05f else 1.0f
+                        }
+                    }
+                }
+
+                val cancelButton = createActionButton(
+                    btnId = cancelBtnId,
+                    label = activity.getString(R.string.uprot_btn_cancel),
+                    textColorHex = "#CCCCCC",
+                    bold = false,
+                    normalColorHex = "#2a2a2a",
+                    focusedColorHex = "#444444",
+                    endMarginDp = 8
+                )
+                buttonLayout.addView(cancelButton)
+
+                val verifyButton = createActionButton(
+                    btnId = verifyBtnId,
+                    label = activity.getString(R.string.uprot_btn_verify),
+                    textColorHex = "#FFFFFF",
+                    bold = true,
+                    normalColorHex = "#4a90e2",
+                    focusedColorHex = "#357abd",
+                    endMarginDp = 2
+                )
+                buttonLayout.addView(verifyButton)
+
+                dialogLayout.addView(buttonLayout)
+
+                var firstFocusableCell: View? = null
+
+                fun buildGrid(challenge: UpCaptchaChallenge) {
+                    gridContainer.removeAllViews()
+                    firstFocusableCell = null
+                    val rows = challenge.cells.chunked(3)
+                    val cellSizePx = (70 * density).toInt()
+                    val cellMarginPx = (3 * density).toInt()
+
+                    for ((rowIndex, rowCells) in rows.withIndex()) {
+                        val isLastRow = (rowIndex == rows.size - 1)
+                        val rowLayout = LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER
+                            clipChildren = false
+                            clipToPadding = false
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply {
+                                setMargins(0, cellMarginPx, 0, cellMarginPx)
+                            }
+                        }
+
+                        for (cell in rowCells) {
+                            val cellLayout = FrameLayout(activity).apply {
+                                layoutParams = LinearLayout.LayoutParams(cellSizePx, cellSizePx).apply {
+                                    setMargins(cellMarginPx, cellMarginPx, cellMarginPx, cellMarginPx)
+                                }
+                                isFocusable = true
+                                isFocusableInTouchMode = false
+                                isClickable = true
+                                if (isLastRow) {
+                                    nextFocusDownId = verifyBtnId
+                                }
+                            }
+
+                            if (firstFocusableCell == null) {
+                                firstFocusableCell = cellLayout
+                            }
+
+                            val imageView = ImageView(activity).apply {
+                                setImageBitmap(cell.bitmap)
+                                scaleType = ImageView.ScaleType.CENTER_CROP
+                                layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                                scaleX = if (selectedIndices.contains(cell.index)) 0.88f else 1.0f
+                                scaleY = if (selectedIndices.contains(cell.index)) 0.88f else 1.0f
+                            }
+                            cellLayout.addView(imageView)
+
+                            val overlayView = FrameLayout(activity).apply {
+                                background = GradientDrawable().apply {
+                                    setColor(Color.parseColor("#334a90e2"))
+                                    setStroke((3 * density).toInt(), Color.parseColor("#4a90e2"))
+                                    cornerRadius = 3 * density
+                                }
+                                layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                                visibility = if (selectedIndices.contains(cell.index)) View.VISIBLE else View.GONE
+                            }
+
+                            val checkmarkBadge = TextView(activity).apply {
+                                text = "✔"
+                                textSize = 11f
+                                setTypeface(null, Typeface.BOLD)
+                                setTextColor(Color.WHITE)
+                                gravity = Gravity.CENTER
+                                val badgeSize = (18 * density).toInt()
+                                background = GradientDrawable().apply {
+                                    setColor(Color.parseColor("#4a90e2"))
+                                    shape = GradientDrawable.OVAL
+                                }
+                                layoutParams = FrameLayout.LayoutParams(badgeSize, badgeSize).apply {
+                                    gravity = Gravity.TOP or Gravity.START
+                                    setMargins((3 * density).toInt(), (3 * density).toInt(), 0, 0)
+                                }
+                            }
+                            overlayView.addView(checkmarkBadge)
+                            cellLayout.addView(overlayView)
+
+                            // Focus overlay (drawn on top of image and selection overlay for TV D-pad navigation)
+                            val focusOverlay = View(activity).apply {
+                                background = GradientDrawable().apply {
+                                    setColor(Color.parseColor("#20FFEB3B"))
+                                    setStroke((3.5f * density).toInt(), Color.parseColor("#FFEB3B"))
+                                    cornerRadius = 4 * density
+                                }
+                                layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                                visibility = View.GONE
+                            }
+                            cellLayout.addView(focusOverlay)
+
+                            cellLayout.setOnClickListener {
+                                if (selectedIndices.contains(cell.index)) {
+                                    selectedIndices.remove(cell.index)
+                                    overlayView.visibility = View.GONE
+                                    imageView.scaleX = 1.0f
+                                    imageView.scaleY = 1.0f
+                                } else {
+                                    selectedIndices.add(cell.index)
+                                    overlayView.visibility = View.VISIBLE
+                                    imageView.scaleX = 0.88f
+                                    imageView.scaleY = 0.88f
+                                }
+                                if (errorText.visibility == View.VISIBLE) {
+                                    errorText.visibility = View.GONE
+                                }
+                            }
+
+                            cellLayout.setOnFocusChangeListener { _, hasFocus ->
+                                if (hasFocus) {
+                                    focusOverlay.visibility = View.VISIBLE
+                                    cellLayout.scaleX = 1.15f
+                                    cellLayout.scaleY = 1.15f
+                                    cellLayout.elevation = 12 * density
+                                    cellLayout.translationZ = 12 * density
+                                } else {
+                                    focusOverlay.visibility = View.GONE
+                                    cellLayout.scaleX = 1.0f
+                                    cellLayout.scaleY = 1.0f
+                                    cellLayout.elevation = 0f
+                                    cellLayout.translationZ = 0f
+                                }
+                            }
+
+                            rowLayout.addView(cellLayout)
+                        }
+                        gridContainer.addView(rowLayout)
+                    }
+                }
+
+                buildGrid(currentChallenge)
+
+                val dialog = AlertDialog.Builder(activity)
+                    .setView(dialogLayout)
+                    .setCancelable(true)
+                    .create()
+
+                dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
+                    setColor(Color.parseColor("#1e1e1e"))
+                    cornerRadius = 12 * density
+                })
+
+                cancelButton.setOnClickListener {
+                    dialog.dismiss()
+                }
+
+                verifyButton.setOnClickListener {
+                    if (selectedIndices.isEmpty()) {
+                        errorText.text = activity.getString(R.string.uprot_dialog_error_empty)
+                        errorText.visibility = View.VISIBLE
+                        return@setOnClickListener
+                    }
+
+                    verifyButton.isEnabled = false
+                    cancelButton.isEnabled = false
+                    progressBar.visibility = View.VISIBLE
+                    errorText.visibility = View.GONE
+
+                    CoroutineScope(Dispatchers.IO).launch {
+                        val responseHtml = submitUpCaptcha(
+                            currentTargetUrl,
+                            currentChallenge.payloadParamName,
+                            selectedIndices.toList(),
+                            currentChallenge.extraInputs
+                        )
+
+                        if (isRateLimited(responseHtml)) {
+                            Log.w(TAG, "Maxstream rate limit exceeded after UPCaptcha submit! Skipping Maxstream.")
+                            withContext(Dispatchers.Main) {
+                                if (dialog.isShowing) dialog.dismiss()
+                                if (continuation.isActive) continuation.resume(null)
+                            }
+                            return@launch
+                        }
+
+                        val successLink = extractUprotsSuccessLink(responseHtml)
+                        if (!successLink.isNullOrBlank()) {
+                            val resolvedLink = resolveRelativeUrl(currentTargetUrl, successLink)
+                            Log.i(TAG, "UPCaptcha verified! Discovered success link: $resolvedLink")
+                            when (val resolveResult = resolveMaxstreamLink(resolvedLink, currentTargetUrl, uprotId, apiType)) {
+                                is MaxstreamResolveResult.Success -> {
+                                    withContext(Dispatchers.Main) {
+                                        if (dialog.isShowing) dialog.dismiss()
+                                        if (continuation.isActive) continuation.resume(resolveResult.finalEmbedUrl)
+                                    }
+                                    return@launch
+                                }
+                                is MaxstreamResolveResult.NeedsCaptcha -> {
+                                    Log.i(TAG, "Secondary UPCaptcha challenge required on ${resolveResult.pageUrl}")
+                                    withContext(Dispatchers.Main) {
+                                        progressBar.visibility = View.GONE
+                                        verifyButton.isEnabled = true
+                                        cancelButton.isEnabled = true
+                                        selectedIndices.clear()
+
+                                        currentChallenge = resolveResult.challenge
+                                        currentTargetUrl = resolveResult.pageUrl
+                                        instructionText.text = if (resolveResult.challenge.keyword.isNotBlank()) {
+                                            activity.getString(R.string.uprot_dialog_instruction, resolveResult.challenge.keyword.uppercase())
+                                        } else {
+                                            activity.getString(R.string.uprot_dialog_instruction_default)
+                                        }
+                                        errorText.visibility = View.GONE
+                                        buildGrid(resolveResult.challenge)
+                                        firstFocusableCell?.requestFocus()
+                                    }
+                                    return@launch
+                                }
+                                is MaxstreamResolveResult.RateLimited -> {
+                                    Log.w(TAG, "Maxstream access limit exceeded for the past hour. Skipping Maxstream.")
+                                    withContext(Dispatchers.Main) {
+                                        if (dialog.isShowing) dialog.dismiss()
+                                        if (continuation.isActive) continuation.resume(null)
+                                    }
+                                    return@launch
+                                }
+                                is MaxstreamResolveResult.Failed -> {
+                                    Log.w(TAG, "Failed to resolve Maxstream link from $resolvedLink")
+                                    withContext(Dispatchers.Main) {
+                                        if (dialog.isShowing) dialog.dismiss()
+                                        if (continuation.isActive) continuation.resume(null)
+                                    }
+                                    return@launch
+                                }
+                            }
+                        }
+
+                        // Check if responseHtml contains a subsequent round of the captcha
+                        val roundChallenge = parseCaptchaPage(responseHtml)?.takeIf { it.cells.isNotEmpty() }
+                        if (roundChallenge != null) {
+                            Log.i(TAG, "UPCaptcha next round challenge received (keyword: '${roundChallenge.keyword}')")
+                            withContext(Dispatchers.Main) {
+                                progressBar.visibility = View.GONE
+                                verifyButton.isEnabled = true
+                                cancelButton.isEnabled = true
+                                selectedIndices.clear()
+
+                                currentChallenge = roundChallenge
+                                instructionText.text = if (roundChallenge.keyword.isNotBlank()) {
+                                    activity.getString(R.string.uprot_dialog_instruction, roundChallenge.keyword.uppercase())
+                                } else {
+                                    activity.getString(R.string.uprot_dialog_instruction_default)
+                                }
+                                errorText.visibility = View.GONE
+                                buildGrid(roundChallenge)
+                            }
+                            return@launch
+                        }
+
+                        // If response did not have a success link nor a subsequent round, the verification actually failed
+                        Log.w(TAG, "UPCaptcha verification failed or wrong images selected. Reloading challenge...")
+                        val freshHtml = fetchPage(currentTargetUrl)
+                        val newChallenge = parseCaptchaPage(freshHtml)
+
+                        withContext(Dispatchers.Main) {
+                            progressBar.visibility = View.GONE
+                            verifyButton.isEnabled = true
+                            cancelButton.isEnabled = true
+                            selectedIndices.clear()
+
+                            if (newChallenge != null && newChallenge.cells.isNotEmpty()) {
+                                currentChallenge = newChallenge
+                                instructionText.text = if (newChallenge.keyword.isNotBlank()) {
+                                    activity.getString(R.string.uprot_dialog_instruction, newChallenge.keyword.uppercase())
+                                } else {
+                                    activity.getString(R.string.uprot_dialog_instruction_default)
+                                }
+                                errorText.text = activity.getString(R.string.uprot_dialog_error_wrong)
+                                errorText.visibility = View.VISIBLE
+                                buildGrid(newChallenge)
+                            } else {
+                                errorText.text = activity.getString(R.string.uprot_dialog_error_wrong)
+                                errorText.visibility = View.VISIBLE
+                            }
+                        }
+                    }
+                }
+
+                dialog.setOnCancelListener {
+                    if (continuation.isActive) continuation.resume(null)
+                }
+
+                dialog.setOnDismissListener {
+                    if (continuation.isActive) continuation.resume(null)
+                }
+
+                dialog.show()
+                dialog.window?.let { window ->
+                    val dialogWidth = (340 * density).toInt()
+                    window.setLayout(dialogWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+                }
+                firstFocusableCell?.requestFocus()
+            }
+        }
     }
 }

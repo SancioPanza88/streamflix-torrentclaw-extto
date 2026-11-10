@@ -28,10 +28,13 @@ import com.streamflixreborn.streamflix.utils.UserPreferences
 import com.streamflixreborn.streamflix.utils.WebViewResolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+import java.security.MessageDigest
 import okhttp3.Cache
 import okhttp3.OkHttpClient
 import okhttp3.ResponseBody
@@ -41,6 +44,7 @@ import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.Field
+import retrofit2.http.FieldMap
 import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
 import retrofit2.http.Header
@@ -435,6 +439,7 @@ object SerienStreamProvider : Provider {
         val document = getService().getTvShowEpisodeServers(showName, seasonNumber, episodeNumber)
 
         val elements = document.select("button.link-box")
+        val csrfToken = document.selectFirst("meta[name=csrf-token]")?.attr("content").orEmpty()
         for (element in elements) {
             val serverName = element.attr("data-provider-name")
             val language = element.attr("data-language-label")
@@ -453,9 +458,9 @@ object SerienStreamProvider : Provider {
                         unsafeOkHttpClient.getRedirectLink(redirectUrl)
                     }
                     val videoUrl = (serverAfterRedirect.raw() as okhttp3.Response).request.url
-                    resolveUnfinishedRedirect(videoUrl.toString(), episodeUrl)
+                    resolveUnfinishedRedirect(videoUrl.toString(), episodeUrl, csrfToken)
                 }.getOrElse {
-                    resolveUnfinishedRedirect(redirectUrl, episodeUrl)
+                    resolveUnfinishedRedirect(redirectUrl, episodeUrl, csrfToken)
                 }
                 
                 servers.add(
@@ -477,7 +482,11 @@ object SerienStreamProvider : Provider {
      * challenged, OkHttp stops at SerienStream instead; let the WebView
      * execute the Turnstile flow and return the resulting player URL.
      */
-    private suspend fun resolveUnfinishedRedirect(url: String, episodeUrl: String): String {
+    private suspend fun resolveUnfinishedRedirect(
+        url: String,
+        episodeUrl: String,
+        csrfToken: String = ""
+    ): String {
         if (!isSerienStreamUrl(url)) return url
 
         return redirectResolverMutex.withLock {
@@ -496,6 +505,18 @@ object SerienStreamProvider : Provider {
                 }
             }
 
+            // Attempt background Altcha Proof-of-Work bypass
+            val altchaUrl = runCatching {
+                resolveAltchaInBackground(url, episodeUrl, csrfToken)
+            }.onFailure {
+                Log.e("SerienStreamProvider", "Altcha background bypass failed", it)
+            }.getOrNull()
+
+            if (!altchaUrl.isNullOrBlank() && !isSerienStreamUrl(altchaUrl)) {
+                Log.d("SerienStreamProvider", "Successfully resolved gate via Altcha in background: $altchaUrl")
+                return@withLock altchaUrl
+            }
+
             // Mobile completes this bypass in PlayerMobileFragment's dedicated
             // BypassWebViewActivity. Keep the TV challenge in WebViewResolver.
             val isTv = BuildConfig.APP_LAYOUT == "tv" ||
@@ -505,12 +526,49 @@ object SerienStreamProvider : Provider {
                 return@withLock url
             }
 
+            val currentHost = currentDomain().lowercase()
+            val episodeHost = runCatching { Uri.parse(episodeUrl).host.orEmpty().lowercase() }.getOrDefault("")
+            val baseHost = runCatching { Uri.parse(currentBaseUrl()).host.orEmpty().lowercase() }.getOrDefault("")
+
+            val allowedStaticDomains = setOf(
+                "challenges.cloudflare.com",
+                "cloudflare.com",
+                "altcha.org",
+                "cdn.jsdelivr.net",
+                "fonts.googleapis.com",
+                "fonts.gstatic.com"
+            )
+
+            fun isAllowedDomain(host: String): Boolean {
+                if (host.isBlank()) return true
+                if (currentHost.isNotBlank() && (host == currentHost || host.endsWith(".$currentHost"))) return true
+                if (episodeHost.isNotBlank() && (host == episodeHost || host.endsWith(".$episodeHost"))) return true
+                if (baseHost.isNotBlank() && (host == baseHost || host.endsWith(".$baseHost"))) return true
+                return allowedStaticDomains.any { host == it || host.endsWith(".$it") }
+            }
+
             val result = getWebViewResolver().getResult(
                 url = episodeUrl,
                 headers = mapOf(
                     "User-Agent" to NetworkClient.USER_AGENT,
                     "Referer" to currentBaseUrl(),
                 ),
+                shouldAllowResource = { resUrl ->
+                    val uri = runCatching { Uri.parse(resUrl) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
+                    val allowed = isAllowedDomain(host)
+                    if (!allowed) {
+                        Log.d("SerienStreamProvider", "Blocked 3rd party ad resource: $resUrl")
+                    }
+                    allowed
+                },
+                shouldAllowNavigation = { navUrl, isMainFrame ->
+                    val uri = runCatching { Uri.parse(navUrl) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
+                    val allowed = isAllowedDomain(host)
+                    Log.d("SerienStreamProvider", "shouldAllowNavigation: $navUrl -> allowed=$allowed (mainFrame=$isMainFrame)")
+                    allowed
+                },
                 completion = { currentUrl, html, _ ->
                     isTurnstileReady(html) ||
                             (!isCloudflareChallenge(html) &&
@@ -522,17 +580,35 @@ object SerienStreamProvider : Provider {
                 pageReadyScriptProvider = { _, _, _ ->
                     """
                     (function() {
+                        if (!document.getElementById('streamflix-gate-style')) {
+                            var style = document.createElement('style');
+                            style.id = 'streamflix-gate-style';
+                            style.innerHTML = `
+                                .partner-ad-link, [class*="ad-"], [id*="ad-"] { display: none !important; }
+                                #playerPrepareModal { z-index: 999999 !important; }
+                                #playerPrepareModal .modal-content { box-shadow: 0 0 35px rgba(0,0,0,0.95) !important; border: 2px solid #4a90e2 !important; }
+                            `;
+                            (document.head || document.documentElement).appendChild(style);
+                        }
+
                         var token = document.querySelector('#player-prepare-token');
                         var form = document.querySelector('#player-prepare-form');
                         var cfToken = form
                             ? form.querySelector('[name="cf-turnstile-response"]')
                             : null;
-                        if (token && token.value && cfToken && cfToken.value && form &&
+                        var altchaToken = form
+                            ? form.querySelector('[name="altcha"]')
+                            : null;
+                        var responseVal = (cfToken && cfToken.value) ? cfToken.value : (altchaToken ? altchaToken.value : '');
+                        var responseType = (cfToken && cfToken.value) ? 'turnstile' : (altchaToken && altchaToken.value ? 'altcha' : '');
+
+                        if (token && token.value && responseVal && form &&
                             !form.dataset.streamflixTurnstileReady) {
                             var csrf = form.querySelector('[name="_token"]');
                             form.setAttribute('data-streamflix-csrf', csrf ? csrf.value : '');
                             form.setAttribute('data-streamflix-t', token.value);
-                            form.setAttribute('data-streamflix-cf', cfToken.value);
+                            form.setAttribute('data-streamflix-cf', responseVal);
+                            form.setAttribute('data-streamflix-type', responseType);
                             form.dataset.streamflixTurnstileReady = '1';
                         }
                         return token ? (token.value || '') : '';
@@ -552,28 +628,29 @@ object SerienStreamProvider : Provider {
 
             val gateFields = extractTurnstileFields(result.html)
             if (gateFields != null) {
+                val postFields = mapOf(
+                    "_token" to gateFields.csrfToken,
+                    "t" to gateFields.turnstileToken,
+                    gateFields.paramName to gateFields.responseToken,
+                )
                 Log.d(
                     "SerienStreamProvider",
-                    "Submitting Turnstile gate; tokenLength=${gateFields.turnstileToken.length}, " +
-                            "responseLength=${gateFields.cloudflareResponse.length}, cookieLength=${result.cookies.length}"
+                    "Submitting ${gateFields.paramName} gate; tokenLength=${gateFields.turnstileToken.length}, " +
+                            "responseLength=${gateFields.responseToken.length}, cookieLength=${result.cookies.length}"
                 )
                 val gateResponse = runCatching {
                     getService().submitRedirectGate(
-                        csrfToken = gateFields.csrfToken,
-                        turnstileToken = gateFields.turnstileToken,
-                        cloudflareResponse = gateFields.cloudflareResponse,
+                        fields = postFields,
                         cookie = result.cookies,
                     )
                 }.getOrElse {
                     SerienStreamService.buildUnsafe(currentBaseUrl()).submitRedirectGate(
-                        csrfToken = gateFields.csrfToken,
-                        turnstileToken = gateFields.turnstileToken,
-                        cloudflareResponse = gateFields.cloudflareResponse,
+                        fields = postFields,
                         cookie = result.cookies,
                     )
                 }
                 val gateUrl = (gateResponse.raw() as okhttp3.Response).request.url.toString()
-                Log.d("SerienStreamProvider", "Turnstile gate final URL: $gateUrl")
+                Log.d("SerienStreamProvider", "Gate final URL: $gateUrl")
                 if (!isSerienStreamUrl(gateUrl)) return@withLock gateUrl
             }
 
@@ -601,10 +678,168 @@ object SerienStreamProvider : Provider {
         }
     }
 
+    private suspend fun resolveAltchaInBackground(
+        redirectUrl: String,
+        episodeUrl: String,
+        csrfToken: String
+    ): String? = withContext(Dispatchers.Default) {
+        val fullUrl = if (redirectUrl.startsWith("http://") || redirectUrl.startsWith("https://")) {
+            redirectUrl
+        } else {
+            currentBaseUrl() + redirectUrl.removePrefix("/")
+        }
+
+        val uri = runCatching { Uri.parse(fullUrl) }.getOrNull()
+        val tToken = uri?.getQueryParameter("t")
+            ?: runCatching { Uri.decode(fullUrl.substringAfter("t=", "").substringBefore("&")) }.getOrNull()
+
+        if (tToken.isNullOrBlank()) {
+            Log.d("SerienStreamProvider", "Altcha: No 't' token found in URL: $redirectUrl")
+            return@withContext null
+        }
+
+        var token = csrfToken
+        if (token.isBlank()) {
+            token = runCatching {
+                val doc = getService().getCustomUrl(episodeUrl)
+                doc.selectFirst("meta[name=csrf-token]")?.attr("content").orEmpty()
+            }.getOrDefault("")
+        }
+        if (token.isBlank()) {
+            token = runCatching {
+                val doc = getService().getCustomUrl(currentBaseUrl())
+                doc.selectFirst("meta[name=csrf-token]")?.attr("content").orEmpty()
+            }.getOrDefault("")
+        }
+
+        if (token.isBlank()) {
+            Log.d("SerienStreamProvider", "Altcha: CSRF token not found")
+            return@withContext null
+        }
+
+        val initResponse = runCatching {
+            getService().getAltchaChallenge(referer = episodeUrl)
+        }.getOrElse {
+            SerienStreamService.buildUnsafe(currentBaseUrl()).getAltchaChallenge(referer = episodeUrl)
+        }
+
+        if (!initResponse.isSuccessful) {
+            Log.w("SerienStreamProvider", "Altcha init request failed: ${initResponse.code()}")
+            return@withContext null
+        }
+
+        val bodyString = initResponse.body()?.string().orEmpty()
+        if (bodyString.isBlank()) return@withContext null
+
+        val jsonObj = JSONObject(bodyString)
+        val algorithm = jsonObj.optString("algorithm", "SHA-256")
+        val challenge = jsonObj.optString("challenge")
+        val salt = jsonObj.optString("salt")
+        val signature = jsonObj.optString("signature")
+        val maxNumber = jsonObj.optLong("maxnumber", 100_000L)
+
+        if (challenge.isBlank() || salt.isBlank()) {
+            Log.w("SerienStreamProvider", "Altcha init response missing challenge/salt: $bodyString")
+            return@withContext null
+        }
+
+        val startTime = System.currentTimeMillis()
+        val solution = solveAltcha(salt, challenge, maxNumber)
+        val duration = System.currentTimeMillis() - startTime
+
+        if (solution == null) {
+            Log.w("SerienStreamProvider", "Altcha PoW failed to find solution in ${duration}ms")
+            return@withContext null
+        }
+
+        Log.d("SerienStreamProvider", "Altcha PoW solved: n=$solution in ${duration}ms")
+
+        val payload = JSONObject().apply {
+            put("algorithm", algorithm)
+            put("challenge", challenge)
+            put("number", solution)
+            put("salt", salt)
+            put("signature", signature)
+        }.toString()
+
+        val altchaBase64 = Base64.encodeToString(payload.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+
+        val postFields = mapOf(
+            "_token" to token,
+            "t" to tToken,
+            "altcha" to altchaBase64
+        )
+
+        val gateResponse = runCatching {
+            getService().submitRedirectGate(
+                fields = postFields,
+                referer = episodeUrl
+            )
+        }.getOrElse {
+            SerienStreamService.buildUnsafe(currentBaseUrl()).submitRedirectGate(
+                fields = postFields,
+                referer = episodeUrl
+            )
+        }
+
+        val rawResponse = gateResponse.raw() as okhttp3.Response
+        val priorLocation = rawResponse.priorResponse?.header("Location")
+        val finalUrl = rawResponse.request.url.toString()
+        val candidateUrl = if (!priorLocation.isNullOrBlank() && !isSerienStreamUrl(priorLocation)) {
+            priorLocation
+        } else {
+            finalUrl
+        }
+
+        if (!candidateUrl.isNullOrBlank() && !isSerienStreamUrl(candidateUrl)) {
+            Log.d("SerienStreamProvider", "Altcha gate resolved successfully to: $candidateUrl")
+            return@withContext candidateUrl
+        }
+
+        Log.w("SerienStreamProvider", "Altcha gate response did not redirect to hoster: $candidateUrl")
+        return@withContext null
+    }
+
+    private fun solveAltcha(salt: String, targetChallenge: String, maxNumber: Long): Long? {
+        if (salt.isBlank() || targetChallenge.isBlank()) return null
+        return try {
+            val md = MessageDigest.getInstance("SHA-256")
+            val saltBytes = salt.toByteArray(Charsets.UTF_8)
+            val max = if (maxNumber > 0) maxNumber else 100_000L
+
+            for (i in 0L..max) {
+                md.reset()
+                md.update(saltBytes)
+                md.update(i.toString().toByteArray(Charsets.UTF_8))
+                val digest = md.digest()
+                if (bytesToHex(digest) == targetChallenge) {
+                    return i
+                }
+            }
+            null
+        } catch (e: Exception) {
+            Log.e("SerienStreamProvider", "Error solving Altcha", e)
+            null
+        }
+    }
+
+    private val HEX_ARRAY = "0123456789abcdef".toCharArray()
+
+    private fun bytesToHex(bytes: ByteArray): String {
+        val hexChars = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hexChars[i * 2] = HEX_ARRAY[v ushr 4]
+            hexChars[i * 2 + 1] = HEX_ARRAY[v and 0x0F]
+        }
+        return String(hexChars)
+    }
+
     private data class TurnstileFields(
         val csrfToken: String,
         val turnstileToken: String,
-        val cloudflareResponse: String,
+        val responseToken: String,
+        val paramName: String = "cf-turnstile-response"
     )
 
     private fun extractTurnstileFields(html: String): TurnstileFields? {
@@ -612,11 +847,13 @@ object SerienStreamProvider : Provider {
         val csrfToken = form.attr("data-streamflix-csrf").trim()
         val turnstileToken = form.attr("data-streamflix-t").trim()
         val cloudflareResponse = form.attr("data-streamflix-cf").trim()
-        return TurnstileFields(csrfToken, turnstileToken, cloudflareResponse)
+        val type = form.attr("data-streamflix-type").trim()
+        val paramName = if (type == "altcha") "altcha" else "cf-turnstile-response"
+        return TurnstileFields(csrfToken, turnstileToken, cloudflareResponse, paramName)
             .takeIf {
                 it.csrfToken.isNotBlank() &&
                         it.turnstileToken.isNotBlank() &&
-                        it.cloudflareResponse.isNotBlank()
+                        it.responseToken.isNotBlank()
             }
     }
 
@@ -651,7 +888,9 @@ object SerienStreamProvider : Provider {
 
     private fun isSerienStreamUrl(url: String): Boolean {
         return runCatching {
-            Uri.parse(url).host.equals(currentDomain(), ignoreCase = true)
+            val host = Uri.parse(url).host.orEmpty().lowercase()
+            val currHost = currentDomain().lowercase()
+            host == currHost || host.endsWith(".$currHost")
         }.getOrDefault(false)
     }
 
@@ -789,21 +1028,21 @@ object SerienStreamProvider : Provider {
         ): Document
 
         @GET
-        @Headers("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
         suspend fun getCustomUrl(@Url url: String): Document
 
         @GET
         @Headers(
-            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36",
             "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-            "Accept-Language: en-US,en;q=0.5",
+            "Accept-Language: de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
             "Connection: keep-alive"
         )
-        suspend fun getRedirectLink(@Url url: String): Response<ResponseBody>
+        suspend fun getRedirectLink(
+            @Url url: String,
+            @Header("User-Agent") userAgent: String = NetworkClient.USER_AGENT
+        ): Response<ResponseBody>
 
         @GET
         @Headers(
-            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36",
             "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
             "Accept-Language: de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
             "Connection: keep-alive"
@@ -811,21 +1050,32 @@ object SerienStreamProvider : Provider {
         suspend fun getRedirectLinkWithCookies(
             @Url url: String,
             @Header("Cookie") cookie: String,
+            @Header("User-Agent") userAgent: String = NetworkClient.USER_AGENT
+        ): Response<ResponseBody>
+
+        @GET("api/inline/verify-init")
+        @Headers(
+            "Accept: application/json, text/plain, */*",
+            "Accept-Language: de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Connection: keep-alive"
+        )
+        suspend fun getAltchaChallenge(
+            @Header("Referer") referer: String? = null,
+            @Header("User-Agent") userAgent: String = NetworkClient.USER_AGENT
         ): Response<ResponseBody>
 
         @FormUrlEncoded
         @POST("r")
         @Headers(
-            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36",
             "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
             "Accept-Language: de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
             "Connection: keep-alive"
         )
         suspend fun submitRedirectGate(
-            @Field("_token") csrfToken: String,
-            @Field("t") turnstileToken: String,
-            @Field("cf-turnstile-response") cloudflareResponse: String,
-            @Header("Cookie") cookie: String,
+            @FieldMap fields: Map<String, String>,
+            @Header("Cookie") cookie: String? = null,
+            @Header("Referer") referer: String? = null,
+            @Header("User-Agent") userAgent: String = NetworkClient.USER_AGENT
         ): Response<ResponseBody>
     }
 

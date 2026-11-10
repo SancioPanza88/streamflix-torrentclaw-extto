@@ -1,9 +1,11 @@
 package com.streamflixreborn.streamflix.extractors
 
+import android.util.Log
 import com.streamflixreborn.streamflix.models.Video
 import androidx.media3.common.MimeTypes
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.Response
 import com.google.gson.JsonParser
 import com.streamflixreborn.streamflix.utils.DnsResolver
@@ -70,6 +72,33 @@ class RpmvidExtractor : Extractor() {
     override suspend fun extract(link: String): Video {
         val id = extractId(link) ?: throw Exception("Invalid link: missing id after #")
         val mainLink = URL(link).protocol + "://" + URL(link).host
+
+        // 1. Try new resolver API: /api/public/resolve?file1=$id (resolves to Turbovio or others)
+        try {
+            val resolveUrl = "$mainLink/api/public/resolve?file1=$id"
+            val resolveReq = Request.Builder()
+                .url(resolveUrl)
+                .header("User-Agent", DEFAULT_USER_AGENT)
+                .header("Referer", mainLink)
+                .build()
+
+            client.newCall(resolveReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    val json = JsonParser.parseString(body).asJsonObject
+                    if (json.get("ok")?.asBoolean == true) {
+                        val targetUrl = json.get("url")?.takeIf { !it.isJsonNull }?.asString
+                            ?: json.get("link2")?.takeIf { !it.isJsonNull }?.asString
+                        if (!targetUrl.isNullOrBlank()) {
+                            return Extractor.extract(targetUrl)
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("RpmvidExtractor", "Resolve API failed: ${e.message}")
+        }
+
         val service = Service.build(mainLink, client)
         val apiUrl = "$mainLink/api/v1/video"
 
@@ -176,8 +205,10 @@ class RpmvidExtractor : Extractor() {
 
     private fun extractId(link: String): String? {
         val idx = link.indexOf('#')
-        if (idx == -1 || idx == link.lastIndex) return null
-        return link.substring(idx + 1).substringBefore("&")
+        if (idx != -1 && idx < link.lastIndex) {
+            return link.substring(idx + 1).substringBefore("&")
+        }
+        return link.trimEnd('/').substringAfterLast('/').takeIf { it.isNotBlank() }
     }
 
     private fun decryptHexPayload(hex: String): String {
