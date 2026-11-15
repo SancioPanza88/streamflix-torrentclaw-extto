@@ -14,6 +14,7 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.DefaultTrackNameProvider
 import androidx.media3.ui.SubtitleView
 import com.streamflixreborn.streamflix.R
+import com.streamflixreborn.streamflix.models.Video
 import com.streamflixreborn.streamflix.utils.OpenSubtitles
 import com.streamflixreborn.streamflix.utils.mediaServers
 import com.streamflixreborn.streamflix.utils.SubDL
@@ -36,6 +37,7 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : ConstraintLayout(context, attrs, defStyleAttr) {
 
+    var videoType: Video.Type? = null
     var player: ExoPlayer? = null
         set(value) {
             if (field === value) return
@@ -172,26 +174,33 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
 
             when (subtitle) {
                 is Settings.Subtitle.None -> {
+                    UserPreferences.subtitleName = null
+
+                    if (UserPreferences.rememberForcedOffTvShow) {
+                        UserPreferences.forcedDisabledTvShowId = (videoType as? Video.Type.Episode)?.tvShow?.id
+                    }
+
                     player.trackSelectionParameters = player.trackSelectionParameters
                         .buildUpon()
                         .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                        .setIgnoredTextSelectionFlags(C.SELECTION_FLAG_FORCED.inv())
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                         .build()
-                    UserPreferences.subtitleName = null
                 }
 
                 is Settings.Subtitle.TextTrackInformation -> {
+                    UserPreferences.subtitleName = (subtitle.language ?: subtitle.label).substringBefore(" ")
+                    UserPreferences.forcedDisabledTvShowId = null
+
                     player.trackSelectionParameters = player.trackSelectionParameters
                         .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                         .setOverrideForType(
                             TrackSelectionOverride(
                                 subtitle.trackGroup.mediaTrackGroup,
                                 listOf(subtitle.trackIndex)
                             )
                         )
-                        .setTrackTypeDisabled(subtitle.trackGroup.type, false)
                         .build()
-                    UserPreferences.subtitleName = (subtitle.language ?: subtitle.label).substringBefore(" ")
                 }
 
                 else -> {}

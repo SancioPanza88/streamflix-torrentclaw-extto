@@ -131,9 +131,12 @@ class PlayerViewModel(
 
             if (!hasDefaultAlready && currentProviderLang != "es") {
                 if (!(video.useServerSubtitleSetting && UserPreferences.serverAutoSubtitlesDisabled)) {
-                    video.subtitles
-                        .firstOrNull { it.label.startsWith(UserPreferences.subtitleName ?: "") }
-                        ?.default = true
+                    val preferredSub = UserPreferences.subtitleName
+                    if (!preferredSub.isNullOrBlank()) {
+                        video.subtitles
+                            .firstOrNull { it.label.startsWith(preferredSub, ignoreCase = true) }
+                            ?.default = true
+                    }
 		}
             }
 

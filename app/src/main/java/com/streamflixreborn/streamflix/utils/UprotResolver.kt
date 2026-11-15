@@ -1445,26 +1445,23 @@ object UprotResolver {
             return null
         }
 
-        // Only check if already solved if the UPCaptcha challenge is NOT present on the page
-        if (!initialHtml.contains("upcaptcha-", ignoreCase = true)) {
-            if (isRateLimited(initialHtml)) {
-                Log.w(TAG, "resolveWithUpCaptcha: Initial page returned rate limit exceeded! Skipping Maxstream.")
-                return null
-            }
+        if (isRateLimited(initialHtml)) {
+            Log.w(TAG, "resolveWithUpCaptcha: Initial page returned rate limit exceeded! Skipping Maxstream.")
+            return null
+        }
 
-            val immediateSuccessLink = extractUprotsSuccessLink(initialHtml)
-            if (!immediateSuccessLink.isNullOrBlank()) {
-                Log.i(TAG, "resolveWithUpCaptcha: Already solved or direct success link found: $immediateSuccessLink")
-                return withContext(Dispatchers.IO) {
-                    when (val result = resolveMaxstreamLink(immediateSuccessLink, uprotUrl, uprotId, apiType)) {
-                        is MaxstreamResolveResult.Success -> result.finalEmbedUrl
-                        is MaxstreamResolveResult.NeedsCaptcha -> showUpCaptchaDialog(result.pageUrl, uprotId, apiType, result.challenge)
-                        is MaxstreamResolveResult.RateLimited -> {
-                            Log.w(TAG, "resolveWithUpCaptcha: Maxstream rate limit exceeded for the past hour. Skipping Maxstream.")
-                            null
-                        }
-                        is MaxstreamResolveResult.Failed -> null
+        val immediateSuccessLink = extractUprotsSuccessLink(initialHtml)
+        if (!immediateSuccessLink.isNullOrBlank()) {
+            Log.i(TAG, "resolveWithUpCaptcha: Already solved or direct success link found: $immediateSuccessLink")
+            return withContext(Dispatchers.IO) {
+                when (val result = resolveMaxstreamLink(immediateSuccessLink, uprotUrl, uprotId, apiType)) {
+                    is MaxstreamResolveResult.Success -> result.finalEmbedUrl
+                    is MaxstreamResolveResult.NeedsCaptcha -> showUpCaptchaDialog(result.pageUrl, uprotId, apiType, result.challenge)
+                    is MaxstreamResolveResult.RateLimited -> {
+                        Log.w(TAG, "resolveWithUpCaptcha: Maxstream rate limit exceeded for the past hour. Skipping Maxstream.")
+                        null
                     }
+                    is MaxstreamResolveResult.Failed -> null
                 }
             }
         }
@@ -1635,6 +1632,62 @@ object UprotResolver {
     }
 
     private fun extractUprotsSuccessLink(html: String): String? {
+        // 0. Check for split base64 variables in scripts (e.g. partOne + partTwo or generic variables passed to atob)
+        val varMap = mutableMapOf<String, String>()
+        Regex("""(?:let|var|const)\s+([a-zA-Z0-9_$]+)\s*=\s*['"]([a-zA-Z0-9+/=]+)['"]""").findAll(html).forEach { match ->
+            varMap[match.groupValues[1]] = match.groupValues[2]
+        }
+
+        // Check for atob(...) with variable concatenation or string literal concatenation
+        val atobCalls = Regex("""atob\s*\(([^)]+)\)""").findAll(html)
+        for (call in atobCalls) {
+            val expr = call.groupValues[1].trim()
+            val tokens = expr.split('+').map { it.trim() }
+            val sb = StringBuilder()
+            var valid = true
+            for (token in tokens) {
+                if ((token.startsWith("'") && token.endsWith("'")) || (token.startsWith("\"") && token.endsWith("\""))) {
+                    sb.append(token.substring(1, token.length - 1))
+                } else if (varMap.containsKey(token)) {
+                    sb.append(varMap[token])
+                } else {
+                    valid = false
+                    break
+                }
+            }
+            if (valid && sb.isNotEmpty()) {
+                try {
+                    val decoded = String(Base64.decode(sb.toString(), Base64.DEFAULT), Charsets.UTF_8).trim()
+                    if (decoded.startsWith("http://", ignoreCase = true) ||
+                        decoded.startsWith("https://", ignoreCase = true) ||
+                        decoded.startsWith("/")
+                    ) {
+                        Log.d(TAG, "extractUprotsSuccessLink: Successfully resolved atob expression ($expr): $decoded")
+                        return decoded
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to decode evaluated atob expr '$expr': ${e.message}")
+                }
+            }
+        }
+
+        // Direct check for partOne / partTwo specifically (in case they don't match standard const/let/var)
+        val partOne = Regex("""partOne\s*=\s*['"]([A-Za-z0-9+/=]+)['"]""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.get(1)
+        val partTwo = Regex("""partTwo\s*=\s*['"]([A-Za-z0-9+/=]+)['"]""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.get(1)
+        if (!partOne.isNullOrBlank() && !partTwo.isNullOrBlank()) {
+            try {
+                val decoded = String(Base64.decode(partOne + partTwo, Base64.DEFAULT), Charsets.UTF_8).trim()
+                if (decoded.startsWith("http://", ignoreCase = true) || decoded.startsWith("https://", ignoreCase = true) || decoded.startsWith("/")) {
+                    Log.d(TAG, "extractUprotsSuccessLink: Successfully extracted partOne + partTwo URL: $decoded")
+                    return decoded
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to decode partOne + partTwo: ${e.message}")
+            }
+        }
+
         // 1. Look for element with id="buttok"
         val buttokTagMatch = Regex("""<[^>]+id=["']buttok["'][^>]*>""", RegexOption.IGNORE_CASE).find(html)
         if (buttokTagMatch != null) {
@@ -1702,6 +1755,13 @@ object UprotResolver {
                     return href
                 }
             }
+        }
+
+        // 4. Fallback: Direct uprots URL match anywhere in HTML/script
+        val directUprotsMatch = Regex("""(https?://[^"'\s]+/uprots/[a-zA-Z0-9+/=]+(/[a-zA-Z0-9+/=]+)?)""").find(html)?.groupValues?.get(1)
+        if (!directUprotsMatch.isNullOrBlank()) {
+            Log.d(TAG, "extractUprotsSuccessLink: Successfully extracted direct uprots URL: $directUprotsMatch")
+            return directUprotsMatch
         }
 
         return null
@@ -2313,18 +2373,79 @@ object UprotResolver {
                             return@launch
                         }
 
-                        // If response did not have a success link nor a subsequent round, the verification actually failed
+                        // If response did not have a success link nor a subsequent round, check fresh reload or handle failure
                         Log.w(TAG, "UPCaptcha verification failed or wrong images selected. Reloading challenge...")
                         val freshHtml = fetchPage(currentTargetUrl)
+
+                        if (isRateLimited(freshHtml)) {
+                            Log.w(TAG, "Maxstream rate limit exceeded when reloading challenge!")
+                            withContext(Dispatchers.Main) {
+                                if (dialog.isShowing) dialog.dismiss()
+                                if (continuation.isActive) continuation.resume(null)
+                            }
+                            return@launch
+                        }
+
+                        val freshSuccessLink = extractUprotsSuccessLink(freshHtml)
+                        if (!freshSuccessLink.isNullOrBlank()) {
+                            val resolvedLink = resolveRelativeUrl(currentTargetUrl, freshSuccessLink)
+                            Log.i(TAG, "UPCaptcha discovered success link on fresh reload: $resolvedLink")
+                            when (val resolveResult = resolveMaxstreamLink(resolvedLink, currentTargetUrl, uprotId, apiType)) {
+                                is MaxstreamResolveResult.Success -> {
+                                    withContext(Dispatchers.Main) {
+                                        if (dialog.isShowing) dialog.dismiss()
+                                        if (continuation.isActive) continuation.resume(resolveResult.finalEmbedUrl)
+                                    }
+                                    return@launch
+                                }
+                                is MaxstreamResolveResult.NeedsCaptcha -> {
+                                    withContext(Dispatchers.Main) {
+                                        progressBar.visibility = View.GONE
+                                        verifyButton.isEnabled = true
+                                        cancelButton.isEnabled = true
+                                        selectedIndices.clear()
+
+                                        currentChallenge = resolveResult.challenge
+                                        currentTargetUrl = resolveResult.pageUrl
+                                        instructionText.text = if (resolveResult.challenge.keyword.isNotBlank()) {
+                                            activity.getString(R.string.uprot_dialog_instruction, resolveResult.challenge.keyword.uppercase())
+                                        } else {
+                                            activity.getString(R.string.uprot_dialog_instruction_default)
+                                        }
+                                        errorText.visibility = View.GONE
+                                        buildGrid(resolveResult.challenge)
+                                        firstFocusableCell?.requestFocus()
+                                    }
+                                    return@launch
+                                }
+                                is MaxstreamResolveResult.RateLimited -> {
+                                    Log.w(TAG, "Maxstream access limit exceeded for the past hour. Skipping Maxstream.")
+                                    withContext(Dispatchers.Main) {
+                                        if (dialog.isShowing) dialog.dismiss()
+                                        if (continuation.isActive) continuation.resume(null)
+                                    }
+                                    return@launch
+                                }
+                                is MaxstreamResolveResult.Failed -> {
+                                    Log.w(TAG, "Failed to resolve Maxstream link from $resolvedLink")
+                                    withContext(Dispatchers.Main) {
+                                        if (dialog.isShowing) dialog.dismiss()
+                                        if (continuation.isActive) continuation.resume(null)
+                                    }
+                                    return@launch
+                                }
+                            }
+                        }
+
                         val newChallenge = parseCaptchaPage(freshHtml)
 
                         withContext(Dispatchers.Main) {
                             progressBar.visibility = View.GONE
-                            verifyButton.isEnabled = true
                             cancelButton.isEnabled = true
                             selectedIndices.clear()
 
                             if (newChallenge != null && newChallenge.cells.isNotEmpty()) {
+                                verifyButton.isEnabled = true
                                 currentChallenge = newChallenge
                                 instructionText.text = if (newChallenge.keyword.isNotBlank()) {
                                     activity.getString(R.string.uprot_dialog_instruction, newChallenge.keyword.uppercase())
@@ -2334,9 +2455,41 @@ object UprotResolver {
                                 errorText.text = activity.getString(R.string.uprot_dialog_error_wrong)
                                 errorText.visibility = View.VISIBLE
                                 buildGrid(newChallenge)
+                                firstFocusableCell?.requestFocus()
                             } else {
-                                errorText.text = activity.getString(R.string.uprot_dialog_error_wrong)
+                                Log.w(TAG, "UPCaptcha: Verification failed and link was not found. Showing error and closing dialog.")
+                                headerBanner.visibility = View.GONE
+                                description.visibility = View.GONE
+                                gridContainer.visibility = View.GONE
+                                verifyButton.visibility = View.GONE
+                                progressBar.visibility = View.GONE
+
+                                errorText.textSize = 13.5f
+                                errorText.background = GradientDrawable().apply {
+                                    setColor(Color.parseColor("#2d1616"))
+                                    setStroke((1.5f * density).toInt(), Color.parseColor("#FF5252"))
+                                    cornerRadius = 8 * density
+                                }
+                                errorText.setPadding((16 * density).toInt(), (14 * density).toInt(), (16 * density).toInt(), (14 * density).toInt())
+                                val errorLp = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply {
+                                    setMargins(0, (12 * density).toInt(), 0, (16 * density).toInt())
+                                }
+                                errorText.layoutParams = errorLp
+                                errorText.text = activity.getString(R.string.uprot_dialog_error_link_not_found)
                                 errorText.visibility = View.VISIBLE
+
+                                buttonLayout.gravity = Gravity.CENTER
+                                cancelButton.isEnabled = true
+                                cancelButton.text = activity.getString(android.R.string.ok)
+                                cancelButton.requestFocus()
+
+                                Handler(Looper.getMainLooper()).postDelayed({
+                                    if (dialog.isShowing) dialog.dismiss()
+                                    if (continuation.isActive) continuation.resume(null)
+                                }, 2500)
                             }
                         }
                     }

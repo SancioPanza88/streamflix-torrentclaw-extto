@@ -358,6 +358,10 @@
     <string name="settings_player_gestures_off">Wyłączone</string>
     <string name="settings_keep_screen_on_when_paused">Nie wygaszaj ekranu podczas pauzy</string>
     <string name="settings_keep_screen_on_when_paused_summary">Zapobiega wyłączaniu ekranu, gdy wideo jest wstrzymane</string>
+    <string name="settings_forced_subtitles_title">Automatyczne napisy wymuszone</string>
+    <string name="settings_forced_subtitles_summary">Automatycznie pokazuj napisy do scen w językach obcych, nawet jeśli pełne napisy są wyłączone</string>
+    <string name="settings_remember_forced_subtitles_off_tvshow_title">Zapamiętaj wyłączenie napisów wymuszonych dla serialu</string>
+    <string name="settings_remember_forced_subtitles_off_tvshow_summary">Utrzymuj wyłączone napisy wymuszone dla kolejnych odcinków tego samego serialu</string>
     <string name="miscelaneous_title">Rozne</string>
     <string name="settings_screen_misc_summary">Informacje o wersji, pomoc i społeczność</string>
     <string name="clear_cache_done">Pamiec podreczna wyczyszczona</string>
@@ -685,6 +689,7 @@
     <string name="uprot_dialog_instruction_default">Wybierz wszystkie pasujące obrazy</string>
     <string name="uprot_dialog_error_empty">Wybierz co najmniej jeden obraz przed kontynuowaniem</string>
     <string name="uprot_dialog_error_wrong">Nieprawidłowy wybór. Spróbuj ponownie.</string>
+    <string name="uprot_dialog_error_link_not_found">Nie znaleziono linku. Wybierz inny serwer, jeśli jest dostępny.</string>
     <string name="uprot_btn_verify">Sprawdź</string>
     <string name="uprot_btn_cancel">Anuluj</string>
 </resources>

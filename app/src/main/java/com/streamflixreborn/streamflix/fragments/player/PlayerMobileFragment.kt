@@ -1000,6 +1000,20 @@ class PlayerMobileFragment : Fragment() {
                 .build()
         )
 
+        val currentTvShowId = (args.videoType as? Video.Type.Episode)?.tvShow?.id
+        val isForcedDisabledForThisShow = UserPreferences.rememberForcedOffTvShow &&
+            currentTvShowId != null &&
+            UserPreferences.forcedDisabledTvShowId == currentTvShowId
+
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(
+                C.TRACK_TYPE_TEXT,
+                UserPreferences.subtitleName == null && (!UserPreferences.forcedSubtitlesEnabled || isForcedDisabledForThisShow)
+            )
+            .build()
+
         binding.pvPlayer.controller.binding.btnExoExternalPlayer.setOnClickListener {
             isIgnoringPip = true
             
@@ -1617,6 +1631,7 @@ class PlayerMobileFragment : Fragment() {
 
         binding.pvPlayer.player = player
         binding.settings.player = player
+        binding.settings.videoType = args.videoType
         binding.settings.subtitleView = binding.pvPlayer.subtitleView
         binding.settings.onSubtitlesClicked = {
             viewModel.getSubtitles(args.videoType)
@@ -1627,6 +1642,7 @@ class PlayerMobileFragment : Fragment() {
         stopProgressHandler()
         binding.pvPlayer.player = null
         binding.settings.player = null
+        binding.settings.videoType = null
         binding.settings.subtitleView = null
         if (::player.isInitialized) {
             player.release()

@@ -565,6 +565,22 @@ class SettingsTvFragment : LeanbackPreferenceFragmentCompat() {
             }
         }
 
+        findPreference<SwitchPreference>("FORCED_SUBTITLES_ENABLED")?.apply {
+            isChecked = UserPreferences.forcedSubtitlesEnabled
+            setOnPreferenceChangeListener { _, newValue ->
+                UserPreferences.forcedSubtitlesEnabled = newValue as Boolean
+                true
+            }
+        }
+
+        findPreference<SwitchPreference>("REMEMBER_FORCED_OFF_TV_SHOW")?.apply {
+            isChecked = UserPreferences.rememberForcedOffTvShow
+            setOnPreferenceChangeListener { _, newValue ->
+                UserPreferences.rememberForcedOffTvShow = newValue as Boolean
+                true
+            }
+        }
+
         findPreference<SwitchPreference>("SERVER_AUTO_SUBTITLES_DISABLED")?.apply {
             isChecked = UserPreferences.serverAutoSubtitlesDisabled
             setOnPreferenceChangeListener { _, newValue ->
@@ -2482,6 +2498,8 @@ class SettingsTvFragment : LeanbackPreferenceFragmentCompat() {
         }
         findPreference<SwitchPreference>("AUTOPLAY")?.isChecked = UserPreferences.autoplay
         findPreference<SwitchPreference>("FORCE_EXTRA_BUFFERING")?.isChecked = UserPreferences.forceExtraBuffering
+        findPreference<SwitchPreference>("FORCED_SUBTITLES_ENABLED")?.isChecked = UserPreferences.forcedSubtitlesEnabled
+        findPreference<SwitchPreference>("REMEMBER_FORCED_OFF_TV_SHOW")?.isChecked = UserPreferences.rememberForcedOffTvShow
         findPreference<SwitchPreference>("SERVER_AUTO_SUBTITLES_DISABLED")?.isChecked = UserPreferences.serverAutoSubtitlesDisabled
         
         val bufferPref: EditTextPreference? = findPreference("p_settings_autoplay_buffer") 

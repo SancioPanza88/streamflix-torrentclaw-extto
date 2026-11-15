@@ -529,6 +529,22 @@ class SettingsMobileFragment : PreferenceFragmentCompat() {
             false
         }
 
+        findPreference<SwitchPreference>("FORCED_SUBTITLES_ENABLED")?.apply {
+            isChecked = UserPreferences.forcedSubtitlesEnabled
+            setOnPreferenceChangeListener { _, newValue ->
+                UserPreferences.forcedSubtitlesEnabled = newValue as Boolean
+                true
+            }
+        }
+
+        findPreference<SwitchPreference>("REMEMBER_FORCED_OFF_TV_SHOW")?.apply {
+            isChecked = UserPreferences.rememberForcedOffTvShow
+            setOnPreferenceChangeListener { _, newValue ->
+                UserPreferences.rememberForcedOffTvShow = newValue as Boolean
+                true
+            }
+        }
+
         findPreference<SwitchPreference>("SERVER_AUTO_SUBTITLES_DISABLED")?.apply {
             isChecked = UserPreferences.serverAutoSubtitlesDisabled
             setOnPreferenceChangeListener { _, newValue ->

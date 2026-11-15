@@ -65,6 +65,7 @@ import com.streamflixreborn.streamflix.utils.dp
 import com.streamflixreborn.streamflix.utils.loadTvShowBanner
 import com.streamflixreborn.streamflix.utils.loadTvShowPoster
 import com.streamflixreborn.streamflix.utils.ArtworkRepair
+import com.streamflixreborn.streamflix.utils.UserDataCache
 import com.streamflixreborn.streamflix.providers.Provider
 import java.util.Locale
 
@@ -746,6 +747,23 @@ class TvShowViewHolder(
 
                         dao.upsertFavorite(resolvedTvShow, newValue)
 
+                        val provider = UserPreferences.currentProvider
+                            ?: tvShow.providerName?.let { name -> Provider.providers.keys.find { it.name == name } }
+                        if (provider != null) {
+                            if (newValue) {
+                                UserDataCache.syncTvShowToCache(
+                                    context,
+                                    provider,
+                                    resolvedTvShow.copy().apply {
+                                        isFavorite = true
+                                        favoritedAtMillis = System.currentTimeMillis()
+                                    }
+                                )
+                            } else {
+                                UserDataCache.removeTvShowFromFavorites(context, provider, tvShow.id)
+                            }
+                        }
+
                         withContext(Dispatchers.Main) {
                             tvShow.poster = resolvedTvShow.poster
                             tvShow.banner = resolvedTvShow.banner
@@ -879,6 +897,23 @@ class TvShowViewHolder(
                         val resolvedTvShow = ArtworkRepair.resolveTvShowForFavorite(context, tvShow, newValue)
 
                         dao.upsertFavorite(resolvedTvShow, newValue)
+
+                        val provider = UserPreferences.currentProvider
+                            ?: tvShow.providerName?.let { name -> Provider.providers.keys.find { it.name == name } }
+                        if (provider != null) {
+                            if (newValue) {
+                                UserDataCache.syncTvShowToCache(
+                                    context,
+                                    provider,
+                                    resolvedTvShow.copy().apply {
+                                        isFavorite = true
+                                        favoritedAtMillis = System.currentTimeMillis()
+                                    }
+                                )
+                            } else {
+                                UserDataCache.removeTvShowFromFavorites(context, provider, tvShow.id)
+                            }
+                        }
 
                         withContext(Dispatchers.Main) {
                             tvShow.poster = resolvedTvShow.poster

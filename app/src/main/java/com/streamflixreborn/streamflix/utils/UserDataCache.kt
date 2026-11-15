@@ -321,11 +321,13 @@ object UserDataCache {
             current.continueWatchingMovies.filter { it.id != movie.id }
         }
         
+        val favoritedTimestamp = movie.favoritedAtMillis
+            ?: current.favoritesMovies.firstOrNull { it.id == movie.id }?.favoritedAtMillis
+            ?: System.currentTimeMillis()
+
         val updatedFavorites = if (movie.isFavorite) {
             (current.favoritesMovies.filter { it.id != movie.id } + movie.toCached().copy(
-                favoritedAtMillis = movie.favoritedAtMillis
-                    ?: current.favoritesMovies.firstOrNull { it.id == movie.id }?.favoritedAtMillis
-                    ?: System.currentTimeMillis()
+                favoritedAtMillis = favoritedTimestamp
             ))
                 .distinctBy { it.id }
         } else {
@@ -337,7 +339,12 @@ object UserDataCache {
             favoritesMovies = updatedFavorites
         ))
         UserDataNotifier.notifyChanged()
-        CloudSyncHooks.movie(context, provider, movie)
+        val movieToSync = if (movie.isFavorite && movie.favoritedAtMillis == null) {
+            movie.copy().apply { favoritedAtMillis = favoritedTimestamp }
+        } else {
+            movie
+        }
+        CloudSyncHooks.movie(context, provider, movieToSync)
     }
 
     fun syncEpisodeToCache(context: Context, provider: Provider, episode: Episode) {
@@ -360,11 +367,13 @@ object UserDataCache {
     fun syncTvShowToCache(context: Context, provider: Provider, tvShow: TvShow) {
         val current = read(context, provider) ?: UserData()
 
+        val favoritedTimestamp = tvShow.favoritedAtMillis
+            ?: current.favoritesTvShows.firstOrNull { it.id == tvShow.id }?.favoritedAtMillis
+            ?: System.currentTimeMillis()
+
         val updatedFavorites = if (tvShow.isFavorite) {
             (current.favoritesTvShows.filter { it.id != tvShow.id } + tvShow.toCached().copy(
-                favoritedAtMillis = tvShow.favoritedAtMillis
-                    ?: current.favoritesTvShows.firstOrNull { it.id == tvShow.id }?.favoritedAtMillis
-                    ?: System.currentTimeMillis()
+                favoritedAtMillis = favoritedTimestamp
             ))
                 .distinctBy { it.id }
         } else {
@@ -375,7 +384,12 @@ object UserDataCache {
             favoritesTvShows = updatedFavorites
         ))
         UserDataNotifier.notifyChanged()
-        CloudSyncHooks.tvShow(context, provider, tvShow)
+        val showToSync = if (tvShow.isFavorite && tvShow.favoritedAtMillis == null) {
+            tvShow.copy().apply { favoritedAtMillis = favoritedTimestamp }
+        } else {
+            tvShow
+        }
+        CloudSyncHooks.tvShow(context, provider, showToSync)
     }
 
 

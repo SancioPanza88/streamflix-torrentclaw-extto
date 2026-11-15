@@ -137,6 +137,18 @@
                 android:key="preferred_player_reset"
                 android:title="@string/settings_trailer_player_reset"
                 android:summary="@string/settings_trailer_player_reset_summary" />
+
+            <SwitchPreference
+                android:key="FORCED_SUBTITLES_ENABLED"
+                android:title="@string/settings_forced_subtitles_title"
+                android:summary="@string/settings_forced_subtitles_summary"
+                android:defaultValue="true" />
+
+            <SwitchPreference
+                android:key="REMEMBER_FORCED_OFF_TV_SHOW"
+                android:title="@string/settings_remember_forced_subtitles_off_tvshow_title"
+                android:summary="@string/settings_remember_forced_subtitles_off_tvshow_summary"
+                android:defaultValue="false" />
         </PreferenceCategory>
 
         <PreferenceCategory

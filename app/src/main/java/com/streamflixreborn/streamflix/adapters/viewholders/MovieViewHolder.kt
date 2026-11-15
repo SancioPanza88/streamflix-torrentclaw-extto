@@ -80,6 +80,7 @@ import com.streamflixreborn.streamflix.utils.getCurrentFragment
 import com.streamflixreborn.streamflix.utils.loadMovieBanner
 import com.streamflixreborn.streamflix.utils.loadMoviePoster
 import com.streamflixreborn.streamflix.utils.ArtworkRepair
+import com.streamflixreborn.streamflix.utils.UserDataCache
 import com.streamflixreborn.streamflix.utils.toActivity
 import java.util.Locale
 import com.streamflixreborn.streamflix.utils.UserPreferences
@@ -875,6 +876,23 @@ class MovieViewHolder(
 
                         dao.upsertFavorite(resolvedMovie, newValue)
 
+                        val provider = UserPreferences.currentProvider
+                            ?: movie.providerName?.let { name -> Provider.providers.keys.find { it.name == name } }
+                        if (provider != null) {
+                            if (newValue) {
+                                UserDataCache.syncMovieToCache(
+                                    context,
+                                    provider,
+                                    resolvedMovie.copy().apply {
+                                        isFavorite = true
+                                        favoritedAtMillis = System.currentTimeMillis()
+                                    }
+                                )
+                            } else {
+                                UserDataCache.removeMovieFromFavorites(context, provider, movie.id)
+                            }
+                        }
+
                         withContext(Dispatchers.Main) {
                             movie.poster = resolvedMovie.poster
                             movie.banner = resolvedMovie.banner
@@ -1003,6 +1021,23 @@ class MovieViewHolder(
                         val resolvedMovie = ArtworkRepair.resolveMovieForFavorite(context, movie, newValue)
 
                         dao.upsertFavorite(resolvedMovie, newValue)
+
+                        val provider = UserPreferences.currentProvider
+                            ?: movie.providerName?.let { name -> Provider.providers.keys.find { it.name == name } }
+                        if (provider != null) {
+                            if (newValue) {
+                                UserDataCache.syncMovieToCache(
+                                    context,
+                                    provider,
+                                    resolvedMovie.copy().apply {
+                                        isFavorite = true
+                                        favoritedAtMillis = System.currentTimeMillis()
+                                    }
+                                )
+                            } else {
+                                UserDataCache.removeMovieFromFavorites(context, provider, movie.id)
+                            }
+                        }
 
                         withContext(Dispatchers.Main) {
                             movie.poster = resolvedMovie.poster

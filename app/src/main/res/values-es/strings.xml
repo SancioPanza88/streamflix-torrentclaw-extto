@@ -358,6 +358,10 @@
     <string name="settings_player_gestures_off">Desactivado</string>
     <string name="settings_keep_screen_on_when_paused">Mantener pantalla encendida en pausa</string>
     <string name="settings_keep_screen_on_when_paused_summary">Evita que la pantalla se apague cuando un vídeo está en pausa</string>
+    <string name="settings_forced_subtitles_title">Subtítulos forzados automáticos</string>
+    <string name="settings_forced_subtitles_summary">Muestra automáticamente subtítulos para escenas en idioma extranjero incluso si los subtítulos completos están desactivados</string>
+    <string name="settings_remember_forced_subtitles_off_tvshow_title">Recordar subtítulos forzados desactivados en series</string>
+    <string name="settings_remember_forced_subtitles_off_tvshow_summary">Mantener los subtítulos forzados desactivados para los siguientes episodios de la misma serie</string>
     <string name="miscelaneous_title">Varios</string>
     <string name="settings_screen_misc_summary">Información de versión, enlaces de ayuda y accesos a la comunidad</string>
     <string name="clear_cache_done">Caché vaciada</string>
@@ -683,6 +687,7 @@
     <string name="uprot_dialog_instruction_default">Selecciona todas las imágenes solicitadas</string>
     <string name="uprot_dialog_error_empty">Selecciona al menos una imagen antes de continuar</string>
     <string name="uprot_dialog_error_wrong">Selección incorrecta. Inténtalo de nuevo.</string>
+    <string name="uprot_dialog_error_link_not_found">Enlace no encontrado. Prueba con otro servidor si está disponible.</string>
     <string name="uprot_btn_verify">Verificar</string>
     <string name="uprot_btn_cancel">Cancelar</string>
 </resources>

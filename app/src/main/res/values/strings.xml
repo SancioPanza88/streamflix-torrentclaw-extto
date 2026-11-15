@@ -358,6 +358,10 @@
     <string name="settings_player_gestures_off">Off</string>
     <string name="settings_keep_screen_on_when_paused">Keep screen on when paused</string>
     <string name="settings_keep_screen_on_when_paused_summary">Prevents the screen from turning off when a video is paused</string>
+    <string name="settings_forced_subtitles_title">Automatic forced subtitles</string>
+    <string name="settings_forced_subtitles_summary">Automatically show subtitles for foreign dialogue scenes even when full subtitles are turned off</string>
+    <string name="settings_remember_forced_subtitles_off_tvshow_title">Remember forced subtitles off for TV series</string>
+    <string name="settings_remember_forced_subtitles_off_tvshow_summary">Keep forced subtitles turned off for subsequent episodes of the same TV show</string>
     <string name="miscelaneous_title">Miscellaneous</string>
     <string name="settings_screen_misc_summary">Version info, help links and community shortcuts</string>
     <string name="clear_cache_done">Cache cleared</string>
@@ -683,6 +687,7 @@
     <string name="uprot_dialog_instruction_default">Select all images matching the request</string>
     <string name="uprot_dialog_error_empty">Select at least one image before continuing</string>
     <string name="uprot_dialog_error_wrong">Incorrect selection. Please try again.</string>
+    <string name="uprot_dialog_error_link_not_found">Link not found. Please try another server if available.</string>
     <string name="uprot_btn_verify">Verify</string>
     <string name="uprot_btn_cancel">Cancel</string>
 </resources>

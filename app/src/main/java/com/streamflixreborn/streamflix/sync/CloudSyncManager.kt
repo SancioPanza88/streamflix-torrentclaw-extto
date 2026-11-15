@@ -171,14 +171,30 @@ object CloudSyncManager {
         flushPending(appContext, profileId, onProgress)
         onProgress(CloudSyncProgress(CloudSyncProgress.Stage.CHECKING_CLOUD))
         val remote = fetchRemote(appContext, profileId)
+
+        onProgress(CloudSyncProgress(CloudSyncProgress.Stage.PREPARING_LOCAL))
+        val local = withContext(Dispatchers.IO) { collectLocalState(appContext, profileId, userId) }
+        val remoteByKey = remote.associateBy { it.queueKey }
+        val unmergedLocal = local.filter { localState ->
+            val rem = remoteByKey[localState.queueKey]
+            rem == null || (localState.isFavorite && !rem.isFavorite && (localState.favoritedAtMillis ?: 0L) > (rem.favoritedAtMillis ?: 0L))
+        }
+        val finalRemote = if (unmergedLocal.isNotEmpty()) {
+            upsert(appContext, profileId, unmergedLocal, onProgress)
+            onProgress(CloudSyncProgress(CloudSyncProgress.Stage.CHECKING_CLOUD))
+            fetchRemote(appContext, profileId)
+        } else {
+            remote
+        }
+
         onProgress(
             CloudSyncProgress(
                 CloudSyncProgress.Stage.APPLYING_CLOUD,
-                current = remote.size,
-                total = remote.size,
+                current = finalRemote.size,
+                total = finalRemote.size,
             ),
         )
-        withContext(Dispatchers.IO) { applyRemote(appContext, profileId, remote) }
+        withContext(Dispatchers.IO) { applyRemote(appContext, profileId, finalRemote) }
         onProgress(CloudSyncProgress(CloudSyncProgress.Stage.FINALIZING))
         CloudAccountStore.setActiveAccount(appContext, profileId, userId, currentUserEmail(profileId))
     }

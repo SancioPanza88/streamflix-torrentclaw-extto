@@ -358,6 +358,10 @@
     <string name="settings_player_gestures_off">إيقاف</string>
     <string name="settings_keep_screen_on_when_paused">إبقاء الشاشة مفعلة أثناء الإيقاف المؤقت</string>
     <string name="settings_keep_screen_on_when_paused_summary">يمنع الشاشة من الانطفاء عند إيقاف الفيديو مؤقتًا</string>
+    <string name="settings_forced_subtitles_title">الترجمة الإجبارية التلقائية</string>
+    <string name="settings_forced_subtitles_summary">إظهار الترجمة تلقائيًا للمشاهد بلغة أجنبية حتى عند إيقاف تشغيل الترجمة الكاملة</string>
+    <string name="settings_remember_forced_subtitles_off_tvshow_title">تذكر إيقاف الترجمة الإجبارية للمسلسلات</string>
+    <string name="settings_remember_forced_subtitles_off_tvshow_summary">إبقاء الترجمة الإجبارية معطلة للحلقات التالية من نفس المسلسل</string>
     <string name="miscelaneous_title">متفرقات</string>
     <string name="settings_screen_misc_summary">معلومات الإصدار وروابط المساعدة واختصارات المجتمع</string>
     <string name="clear_cache_done">تم مسح الذاكرة المؤقتة</string>
@@ -687,6 +691,7 @@
     <string name="uprot_dialog_instruction_default">حدد جميع الصور المطلوبة</string>
     <string name="uprot_dialog_error_empty">يرجى تحديد صورة واحدة على الأقل قبل المتابعة</string>
     <string name="uprot_dialog_error_wrong">تحديد غير صحيح. يرجى المحاولة مرة أخرى.</string>
+    <string name="uprot_dialog_error_link_not_found">لم يتم العثور على الرابط. يرجى تجربة خادم آخر إن وجد.</string>
     <string name="uprot_btn_verify">تحقق</string>
     <string name="uprot_btn_cancel">إلغاء</string>
 </resources>

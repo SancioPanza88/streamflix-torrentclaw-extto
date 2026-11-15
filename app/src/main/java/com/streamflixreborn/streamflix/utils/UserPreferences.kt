@@ -535,6 +535,18 @@ object UserPreferences {
     var subtitleName: String?
         get() = Key.SUBTITLE_NAME.getString()
         set(value) = Key.SUBTITLE_NAME.setString(value)
+
+    var forcedSubtitlesEnabled: Boolean
+        get() = Key.FORCED_SUBTITLES_ENABLED.getBoolean() ?: true
+        set(value) = Key.FORCED_SUBTITLES_ENABLED.setBoolean(value)
+
+    var rememberForcedOffTvShow: Boolean
+        get() = Key.REMEMBER_FORCED_OFF_TV_SHOW.getBoolean() ?: false
+        set(value) = Key.REMEMBER_FORCED_OFF_TV_SHOW.setBoolean(value)
+
+    var forcedDisabledTvShowId: String?
+        get() = Key.FORCED_DISABLED_TV_SHOW_ID.getString()
+        set(value) = Key.FORCED_DISABLED_TV_SHOW_ID.setString(value)
     var streamingcommunityDomain: String
         get() {
             if (!::prefs.isInitialized) {
@@ -745,6 +757,9 @@ object UserPreferences {
         SCREEN_PADDING_Y,
         QUALITY_HEIGHT,
         SUBTITLE_NAME,
+        FORCED_SUBTITLES_ENABLED,
+        REMEMBER_FORCED_OFF_TV_SHOW,
+        FORCED_DISABLED_TV_SHOW_ID,
         SERIENSTREAM_DOMAIN,
         MOFLIX_DOMAIN,
         STREAMINGCOMMUNITY_DOMAIN,
