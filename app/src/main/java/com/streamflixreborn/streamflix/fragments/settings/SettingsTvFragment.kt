@@ -1530,7 +1530,7 @@ class SettingsTvFragment : LeanbackPreferenceFragmentCompat() {
             "KinoGer" -> "https://kinoger.beer/"
             "Einschalten" -> "https://einschalten.in"
             "Kellerkino" -> "https://www.kellerkino.com/"
-            "AnimeUnity" -> "https://www.animeunity.co"
+            "AnimeUnity" -> "https://animeunity.cx"
             else -> null
         }
     }
