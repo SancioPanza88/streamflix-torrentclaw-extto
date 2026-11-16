@@ -49,13 +49,13 @@ class VidzyExtractor : Extractor() {
 
         val document = service.get(link)
         val html = document.html()
-        var streamUrl: String? = null
+        var streamUrl: String? = VidzySourceParser.findDirectSource(html)
 
         // Find the IIFE pattern: src: (function(s){...})(payload)
         // Use two-step approach: locate "src: (function(" then find the IIFE's closing call arg
         // to handle nested braces in the function body (try/catch, etc.)
         val srcFuncStart = Regex("""src:\s*\(function\([a-zA-Z]\)""").find(html)
-        if (srcFuncStart != null) {
+        if (streamUrl == null && srcFuncStart != null) {
             // Find the closing pattern: })("payload") after the function start
             // Search from function start position
             val searchRegion = html.substring(srcFuncStart.range.first)

@@ -819,7 +819,7 @@ object FrenchStreamProvider : Provider, ProviderPortalUrl, ProviderConfigUrl {
             server.src
         }
 
-        val video = Extractor.extract(finalUrl)
+        val video = Extractor.extract(finalUrl, server)
 
         return video
     }
