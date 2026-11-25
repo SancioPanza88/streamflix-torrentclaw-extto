@@ -536,6 +536,24 @@ object UserPreferences {
         get() = Key.SUBTITLE_NAME.getString()
         set(value) = Key.SUBTITLE_NAME.setString(value)
 
+    var audioLanguage: String?
+        get() = Key.AUDIO_LANGUAGE.getString()
+        set(value) = Key.AUDIO_LANGUAGE.setString(value)
+
+    /** Subtitle choice made while listening to [audioKey], see [SubtitlePreference]. */
+    fun subtitleChoice(audioKey: String): String? =
+        subtitleChoices().optString(audioKey).ifEmpty { null }
+
+    fun setSubtitleChoice(audioKey: String, choice: String?) {
+        val choices = subtitleChoices()
+        if (choice == null) choices.remove(audioKey) else choices.put(audioKey, choice)
+        Key.SUBTITLE_CHOICES.setString(choices.toString())
+    }
+
+    private fun subtitleChoices(): JSONObject = runCatching {
+        JSONObject(Key.SUBTITLE_CHOICES.getString() ?: "{}")
+    }.getOrDefault(JSONObject())
+
     var forcedSubtitlesEnabled: Boolean
         get() = Key.FORCED_SUBTITLES_ENABLED.getBoolean() ?: true
         set(value) = Key.FORCED_SUBTITLES_ENABLED.setBoolean(value)
@@ -757,6 +775,8 @@ object UserPreferences {
         SCREEN_PADDING_Y,
         QUALITY_HEIGHT,
         SUBTITLE_NAME,
+        AUDIO_LANGUAGE,
+        SUBTITLE_CHOICES,
         FORCED_SUBTITLES_ENABLED,
         REMEMBER_FORCED_OFF_TV_SHOW,
         FORCED_DISABLED_TV_SHOW_ID,

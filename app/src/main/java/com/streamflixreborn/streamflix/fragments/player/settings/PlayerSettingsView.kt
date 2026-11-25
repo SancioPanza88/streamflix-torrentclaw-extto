@@ -14,11 +14,14 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.DefaultTrackNameProvider
 import androidx.media3.ui.SubtitleView
 import com.streamflixreborn.streamflix.R
+import com.streamflixreborn.streamflix.fragments.player.SubtitleAutoSelector
 import com.streamflixreborn.streamflix.models.Video
 import com.streamflixreborn.streamflix.utils.OpenSubtitles
 import com.streamflixreborn.streamflix.utils.mediaServers
 import com.streamflixreborn.streamflix.utils.SubDL
 import com.streamflixreborn.streamflix.utils.SubtitleOffset
+import com.streamflixreborn.streamflix.utils.SubtitlePreference
+import com.streamflixreborn.streamflix.utils.TrackLanguage
 import com.streamflixreborn.streamflix.utils.UserPreferences
 import com.streamflixreborn.streamflix.utils.dp
 import com.streamflixreborn.streamflix.utils.findClosest
@@ -156,8 +159,23 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
             val player = player ?: return
             if (audio !is Settings.Audio.AudioTrackInformation) return
 
+            val language = TrackLanguage.codeOf(audio.language)
+            if (language != null) {
+                UserPreferences.audioLanguage = language
+            }
+
             player.trackSelectionParameters = player.trackSelectionParameters
                 .buildUpon()
+                .apply {
+                    if (language != null) {
+                        setPreferredAudioLanguages(
+                            *TrackLanguage.preferredAudioLanguages(
+                                language,
+                                UserPreferences.currentProvider?.language,
+                            )
+                        )
+                    }
+                }
                 .setOverrideForType(
                     TrackSelectionOverride(
                         audio.trackGroup.mediaTrackGroup,
@@ -175,6 +193,7 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
             when (subtitle) {
                 is Settings.Subtitle.None -> {
                     UserPreferences.subtitleName = null
+                    SubtitleAutoSelector.remember(player, SubtitlePreference.OFF)
 
                     if (UserPreferences.rememberForcedOffTvShow) {
                         UserPreferences.forcedDisabledTvShowId = (videoType as? Video.Type.Episode)?.tvShow?.id
@@ -189,6 +208,12 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
 
                 is Settings.Subtitle.TextTrackInformation -> {
                     UserPreferences.subtitleName = (subtitle.language ?: subtitle.label).substringBefore(" ")
+                    SubtitleAutoSelector.remember(
+                        player,
+                        SubtitlePreference.choiceFor(
+                            SubtitleAutoSelector.textTrack(subtitle.trackGroup, subtitle.trackIndex)
+                        ),
+                    )
                     UserPreferences.forcedDisabledTvShowId = null
 
                     player.trackSelectionParameters = player.trackSelectionParameters
@@ -681,6 +706,7 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
 
                                         AudioTrackInformation(
                                             name = finalName,
+                                            language = trackFormat.language,
 
                                             trackGroup = trackGroup,
                                             trackIndex = trackIndex,
@@ -696,6 +722,7 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
 
             class AudioTrackInformation(
                 val name: String,
+                val language: String?,
 
                 val trackGroup: Tracks.Group,
                 val trackIndex: Int,

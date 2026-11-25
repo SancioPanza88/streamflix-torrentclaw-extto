@@ -1,0 +1,105 @@
+package com.streamflixreborn.streamflix.utils
+
+import com.streamflixreborn.streamflix.utils.SubtitlePreference.Decision
+import com.streamflixreborn.streamflix.utils.SubtitlePreference.TextTrack
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SubtitlePreferenceTest {
+
+    // Track set of a VixSrc / VixCloud stream: the forced track is only named "forced".
+    private fun vixTracks(selected: Int? = FORCED_IT) = listOf(
+        TextTrack("ita", "Italian Forced", isForced = true, isSelected = selected == FORCED_IT),
+        TextTrack("ita", "Italian", isForced = false, isSelected = selected == FULL_IT),
+        TextTrack("eng", "English", isForced = false, isSelected = selected == FULL_EN),
+    )
+
+    private fun decide(choice: String?, tracks: List<TextTrack>, audio: String = "it", forced: Boolean = true) =
+        SubtitlePreference.decide(choice, tracks, audio, forced)
+
+    @Test
+    fun `nothing remembered for this audio keeps the current behaviour`() {
+        assertEquals(Decision.Keep, decide(null, vixTracks()))
+        assertEquals(Decision.Keep, decide(null, vixTracks(selected = null)))
+    }
+
+    @Test
+    fun `subtitles off keeps forced subtitles`() {
+        assertEquals(Decision.Keep, decide(SubtitlePreference.OFF, vixTracks()))
+    }
+
+    @Test
+    fun `subtitles off replaces a full track with the forced track for the audio`() {
+        assertEquals(Decision.Select(FORCED_IT), decide(SubtitlePreference.OFF, vixTracks(selected = FULL_IT)))
+    }
+
+    @Test
+    fun `subtitles off without a forced track for the audio shows nothing`() {
+        val tracks = vixTracks(selected = FULL_EN)
+        assertEquals(Decision.Disable, decide(SubtitlePreference.OFF, tracks, audio = "en"))
+    }
+
+    @Test
+    fun `subtitles off hides forced subtitles in another language than the audio`() {
+        assertEquals(Decision.Disable, decide(SubtitlePreference.OFF, vixTracks(), audio = "en"))
+    }
+
+    @Test
+    fun `subtitles off respects the forced subtitle settings`() {
+        assertEquals(Decision.Disable, decide(SubtitlePreference.OFF, vixTracks(), forced = false))
+    }
+
+    @Test
+    fun `a language picks the full track, not the forced one`() {
+        assertEquals(Decision.Select(FULL_IT), decide("it", vixTracks()))
+        assertEquals(Decision.Select(FULL_EN), decide("en", vixTracks()))
+    }
+
+    @Test
+    fun `a language with only a forced track picks the forced track`() {
+        val tracks = listOf(TextTrack("ita", "Italian Forced", isForced = true, isSelected = false))
+        assertEquals(Decision.Select(0), decide("it", tracks))
+    }
+
+    @Test
+    fun `a language that is not available keeps the current behaviour`() {
+        assertEquals(Decision.Keep, decide("fr", vixTracks()))
+    }
+
+    @Test
+    fun `side-loaded tracks are matched by label`() {
+        val tracks = listOf(
+            TextTrack(null, "Spanish", isForced = false, isSelected = false),
+            TextTrack(null, "English - CC", isForced = false, isSelected = false),
+        )
+        assertEquals(Decision.Select(1), decide("en", tracks, audio = SubtitlePreference.UNKNOWN_AUDIO))
+    }
+
+    @Test
+    fun `picking a track remembers its language, picking a forced track means off`() {
+        assertEquals("en", SubtitlePreference.choiceFor(TextTrack("eng", "English", false, true)))
+        assertEquals("it", SubtitlePreference.choiceFor(TextTrack(null, "Italiano", false, true)))
+        assertEquals(SubtitlePreference.OFF, SubtitlePreference.choiceFor(vixTracks()[FORCED_IT]))
+        assertNull(SubtitlePreference.choiceFor(TextTrack(null, "Track 1", false, true)))
+    }
+
+    @Test
+    fun `audio key and forced detection`() {
+        assertEquals("it", SubtitlePreference.audioKey("ita"))
+        assertEquals(SubtitlePreference.UNKNOWN_AUDIO, SubtitlePreference.audioKey(null))
+        assertEquals(SubtitlePreference.UNKNOWN_AUDIO, SubtitlePreference.audioKey("und"))
+        assertTrue(SubtitlePreference.isForced(true, "Italian", "ita"))
+        assertTrue(SubtitlePreference.isForced(false, "Italian [Forced]", "ita"))
+        assertTrue(SubtitlePreference.isForced(false, "Italian", "ita-forced"))
+        assertFalse(SubtitlePreference.isForced(false, "Italian", "ita"))
+    }
+
+    private companion object {
+        const val FORCED_IT = 0
+        const val FULL_IT = 1
+        const val FULL_EN = 2
+    }
+}
