@@ -24,12 +24,49 @@ import org.json.JSONObject
  * This is intentionally NOT part of VidnestExtractor, which remains the
  * extractor for the unrelated vidnest.io video host.
  */
-object VidnestTmdbResolver {
+class VidnestTmdbResolver : Extractor() {
 
-    fun extract(
-        link: String,
-    ): Video? =
-        resolveInternal(link)
+    override val name = "Vidnest"
+    override val mainUrl = "https://vidnest.fun"
+
+    override suspend fun extract(link: String): Video {
+        return resolveInternal(link, mainUrl)
+            ?: throw Exception("Vidnest TMDb resolver could not resolve $link")
+    }
+
+    fun servers(videoType: Video.Type): List<Video.Server> {
+        return englishServers.map { server ->
+            val url = when (videoType) {
+                is Video.Type.Movie -> "$mainUrl/${server.endpoint}/movie/${videoType.id}"
+                is Video.Type.Episode -> "$mainUrl/${server.endpoint}/tv/${videoType.tvShow.id}/${videoType.season.number}/${videoType.number}"
+            }
+            Video.Server(
+                id = "${server.name} (Vidnest)",
+                name = "${server.name} (Vidnest)",
+                src = url,
+            )
+        }
+    }
+
+    companion object {
+        const val API_URL = "https://promox.vidnest.fun"
+
+        data class ServerConfig(
+            val name: String,
+            val endpoint: String,
+        )
+
+        val englishServers = listOf(
+            ServerConfig("Filxer", "rogflix"),
+            ServerConfig("Catflix", "yflix"),
+            ServerConfig("Prime", "rpmvid"),
+            ServerConfig("Gama", "vidzee"),
+            ServerConfig("Alfa", "onehd"),
+            ServerConfig("Beta", "flixhq"),
+            ServerConfig("Sigma", "hollymoviehd"),
+            ServerConfig("Zeta", "nextgencloudfabric"),
+            ServerConfig("Hexa", "vidlink"),
+        )
 
     private val modernVidnestClient by lazy {
         OkHttpClient.Builder()
@@ -40,6 +77,7 @@ object VidnestTmdbResolver {
 
     private fun resolveInternal(
         link: String,
+        mainUrl: String = "https://vidnest.fun",
     ): Video? {
         val uri = runCatching {
             URI(link)
@@ -58,8 +96,13 @@ object VidnestTmdbResolver {
          * movie/{tmdbId}
          * tv/{tmdbId}/{season}/{episode}
          */
+        val matchedServer = parts.getOrNull(0)?.let { firstPart ->
+            englishServers.find { it.endpoint.equals(firstPart, ignoreCase = true) }
+        }
+        val offset = if (matchedServer != null) 1 else 0
+
         val contentType =
-            parts.getOrNull(0)
+            parts.getOrNull(offset)
                 ?: return null
 
         if (
@@ -70,13 +113,13 @@ object VidnestTmdbResolver {
         }
 
         val tmdbId =
-            parts.getOrNull(1)
+            parts.getOrNull(offset + 1)
                 ?.takeIf { it.isNotBlank() }
                 ?: return null
 
         val season =
             if (contentType == "tv") {
-                parts.getOrNull(2)
+                parts.getOrNull(offset + 2)
                     ?.takeIf { it.isNotBlank() }
                     ?: return null
             } else {
@@ -85,93 +128,25 @@ object VidnestTmdbResolver {
 
         val episode =
             if (contentType == "tv") {
-                parts.getOrNull(3)
+                parts.getOrNull(offset + 3)
                     ?.takeIf { it.isNotBlank() }
                     ?: return null
             } else {
                 null
             }
 
-        val base =
-            "https://new.vidnest.fun"
+        fun endpointUrl(endpoint: String): String =
+            if (contentType == "movie") {
+                "$API_URL/$endpoint/movie/$tmdbId"
+            } else {
+                "$API_URL/$endpoint/tv/$tmdbId/$season/$episode"
+            }
 
         val candidates =
-            if (contentType == "movie") {
-                listOf(
-                "Catflix" to "$base/yflix/movie/$tmdbId",
-                "Filxer" to "$base/rogflix/movie/$tmdbId",
-
-                // Currently sometimes upstream 502, but keep it.
-                "Prime" to "$base/rpmvid/movie/$tmdbId",
-
-                "Gama" to "$base/vidzee/movie/$tmdbId",
-                "Zeta" to "$base/nextgencloudfabric/movie/$tmdbId",
-                "Alfa" to "$base/onehd/movie/$tmdbId",
-                "Ophim" to "$base/klikxxi/movie/$tmdbId",
-                "Beta" to "$base/flixhq/movie/$tmdbId",
-
-                // Currently sometimes upstream 502, but keep them.
-                "Lamda" to "$base/allmovies/movie/$tmdbId",
-                "Hexa" to "$base/vidlink/movie/$tmdbId",
-                )
+            if (matchedServer != null) {
+                listOf(matchedServer.name to endpointUrl(matchedServer.endpoint))
             } else {
-                val seasonNo =
-                    season ?: return null
-
-                val episodeNo =
-                    episode ?: return null
-
-                /*
-                 * Current vidnest.fun TV bundle, 2026-10-10.
-                 *
-                 * Most backends:
-                 *   <backend>/tv/TMDB/SEASON/EPISODE
-                 *
-                 * Sigma is special because its configured root is
-                 * /hollymoviehd without the /tv suffix.
-                 */
-                listOf(
-                    "Catflix" to
-                        "$base/yflix/tv/$tmdbId/$seasonNo/$episodeNo",
-
-                    "Prime" to
-                        "$base/rpmvid/tv/$tmdbId/$seasonNo/$episodeNo",
-
-                    "Filxer" to
-                        "$base/rogflix/tv/$tmdbId/$seasonNo/$episodeNo",
-
-                    "Alfa" to
-                        "$base/onehd/tv/$tmdbId/$seasonNo/$episodeNo",
-
-                    "Beta" to
-                        "$base/flixhq/tv/$tmdbId/$seasonNo/$episodeNo",
-
-                    "Zeta" to
-                        "$base/nextgencloudfabric/tv/$tmdbId/$seasonNo/$episodeNo",
-
-                    "Ophim" to
-                        "$base/klikxxi/tv/$tmdbId/$seasonNo/$episodeNo",
-
-                    "Sigma" to
-                        "$base/hollymoviehd/tv/$tmdbId/$seasonNo/$episodeNo",
-
-                    "Gama" to
-                        "$base/vidzee/tv/$tmdbId/$seasonNo/$episodeNo",
-
-                    "Lamda" to
-                        "$base/allmovies/tv/$tmdbId/$seasonNo/$episodeNo",
-
-                    "Hexa" to
-                        "$base/vidlink/tv/$tmdbId/$seasonNo/$episodeNo",
-
-                    /*
-                     * Vidnest exposes Delta through allmovies as well.
-                     * Keep it last because it mainly selects a different
-                     * language from the same backend response.
-                     */
-                    "Delta" to
-                        "$base/allmovies/tv/$tmdbId/$seasonNo/$episodeNo",
-                )
+                englishServers.map { it.name to endpointUrl(it.endpoint) }
             }
 
         for ((serverName, url) in candidates) {
@@ -188,11 +163,11 @@ object VidnestTmdbResolver {
                     )
                     .header(
                         "Origin",
-                        "https://vidnest.fun",
+                        mainUrl,
                     )
                     .header(
                         "Referer",
-                        "https://vidnest.fun/",
+                        "$mainUrl/",
                     )
                     .build()
 
@@ -678,8 +653,7 @@ object VidnestTmdbResolver {
                     }
 
                     if (selected == null) {
-                        selected =
-                            streams.optJSONObject(0)
+                        return null
                     }
 
                     val url =
@@ -957,7 +931,7 @@ object VidnestTmdbResolver {
 
     private object Constants {
         const val VIDNEST_V2_SECRET =
-            "M0th3rFuk3rG4yB4st4rd_wSnX7qV9kL2pR8yQm4zN1Fg"
+            "K3p8vQ2mX9rL5wZ0fN7bG1sH4tJ6dC9_y8S3wM1nQ5pL2"
 
         const val VIDNEST_TAG =
             "VidnestModern"
@@ -967,5 +941,5 @@ object VidnestTmdbResolver {
                 "AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/140.0.0.0 Safari/537.36"
     }
-
+    }
 }

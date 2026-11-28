@@ -128,7 +128,7 @@ object NetPrimeProvider : Provider {
             runCatching {
                 VidloveExtractor()
                     .servers(videoType)
-                    .map { it.asNetPrime(it.name.replace("Vidlove", "111Movies.net")) }
+                    .map { it.asNetPrime(it.name.replace("VidMario", "111Movies.net", ignoreCase = true)) }
             }.getOrDefault(emptyList())
         }
 
@@ -140,28 +140,15 @@ object NetPrimeProvider : Provider {
             }.getOrDefault(emptyList())
         }
 
+        val vidnestDeferred = async(Dispatchers.IO) {
+            runCatching {
+                VidnestTmdbResolver()
+                    .servers(videoType)
+                    .map { it.asNetPrime(it.name) }
+            }.getOrDefault(emptyList())
+        }
 
         val servers = mutableListOf<Video.Server>()
-
-        /*
-         * Vidnest here is the separate TMDb-backed source served by
-         * vidnest.fun. It is unrelated to the vidnest.io host handled
-         * by VidnestExtractor.
-         */
-        servers += Video.Server(
-            id = "netprime-vidnest",
-            name = "NetPrime • Vidnest",
-            src = when (videoType) {
-                is Video.Type.Movie ->
-                    "https://vidnest.fun/movie/${videoType.id}"
-
-                is Video.Type.Episode ->
-                    "https://vidnest.fun/tv/" +
-                        "${videoType.tvShow.id}/" +
-                        "${videoType.season.number}/" +
-                        "${videoType.number}"
-            }
-        )
 
         servers += VidLinkExtractor()
             .server(videoType)
@@ -174,6 +161,7 @@ object NetPrimeProvider : Provider {
         servers += vidrockDeferred.await()
         servers += vidloveDeferred.await()
         servers += videmDeferred.await()
+        servers += vidnestDeferred.await()
 
         servers.distinctBy { it.id }
     }
@@ -182,14 +170,6 @@ object NetPrimeProvider : Provider {
         server: Video.Server,
     ): Video {
         server.video?.let { return it }
-
-        if (server.id == "netprime-vidnest") {
-            return VidnestTmdbResolver
-                .extract(server.src)
-                ?: throw Exception(
-                    "Vidnest TMDb resolver could not resolve ${server.src}"
-                )
-        }
 
         return Extractor.extract(
             server.src,

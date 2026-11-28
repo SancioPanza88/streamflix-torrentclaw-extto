@@ -104,6 +104,7 @@ abstract class Extractor {
             VidrockExtractor(),
             VidzeeExtractor(),
             VidnestExtractor(),
+            VidnestTmdbResolver(),
             PrimeSrcExtractor(),
             VidoraExtractor(),
             GxPlayerExtractor(),
@@ -127,7 +128,8 @@ abstract class Extractor {
             DeltaBitExtractor(),
             TurbovidExtractor(),
             VideoappExtractor(),
-            TurbovioExtractor()
+            TurbovioExtractor(),
+            AbyssExtractor()
         )
 
         suspend fun extract(link: String, server: Video.Server? = null): Video {
