@@ -21,6 +21,7 @@ import com.streamflixreborn.streamflix.extractors.PrimeSrcExtractor
 import com.streamflixreborn.streamflix.extractors.VidemExtractor
 import com.streamflixreborn.streamflix.extractors.MovieMasterExtractor
 import com.streamflixreborn.streamflix.extractors.VidnestTmdbResolver
+import com.streamflixreborn.streamflix.extractors.EmbedbanditExtractor
 import com.streamflixreborn.streamflix.extractors.VideoappExtractor
 import com.streamflixreborn.streamflix.models.Category
 import com.streamflixreborn.streamflix.models.Episode
@@ -932,6 +933,7 @@ class TmdbProvider(override val language: String) : Provider {
                     servers.addAll(VidemExtractor().servers(videoType, "en"))
                     servers.addAll(VidloveExtractor().servers(videoType))
                     servers.addAll(VidnestTmdbResolver().servers(videoType))
+                    servers.addAll(EmbedbanditExtractor().servers(videoType))
                 }
             }
         }

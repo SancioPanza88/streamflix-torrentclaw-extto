@@ -1,6 +1,7 @@
 package com.streamflixreborn.streamflix.providers
 
 import com.streamflixreborn.streamflix.adapters.AppAdapter
+import com.streamflixreborn.streamflix.extractors.EmbedbanditExtractor
 import com.streamflixreborn.streamflix.extractors.Extractor
 import com.streamflixreborn.streamflix.extractors.TwoEmbedExtractor
 import com.streamflixreborn.streamflix.extractors.VidLinkExtractor
@@ -132,6 +133,14 @@ object NetPrimeProvider : Provider {
             }.getOrDefault(emptyList())
         }
 
+        val embedbanditDeferred = async(Dispatchers.IO) {
+            runCatching {
+                EmbedbanditExtractor()
+                    .servers(videoType)
+                    .map { it.asNetPrime(it.name) }
+            }.getOrDefault(emptyList())
+        }
+
         val videmDeferred = async(Dispatchers.IO) {
             runCatching {
                 VidemExtractor()
@@ -160,6 +169,7 @@ object NetPrimeProvider : Provider {
 
         servers += vidrockDeferred.await()
         servers += vidloveDeferred.await()
+        servers += embedbanditDeferred.await()
         servers += videmDeferred.await()
         servers += vidnestDeferred.await()
 

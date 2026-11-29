@@ -129,7 +129,8 @@ abstract class Extractor {
             TurbovidExtractor(),
             VideoappExtractor(),
             TurbovioExtractor(),
-            AbyssExtractor()
+            AbyssExtractor(),
+            EmbedbanditExtractor()
         )
 
         suspend fun extract(link: String, server: Video.Server? = null): Video {

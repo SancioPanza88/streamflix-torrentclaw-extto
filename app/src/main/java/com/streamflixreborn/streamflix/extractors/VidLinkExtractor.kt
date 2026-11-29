@@ -138,7 +138,7 @@ class VidLinkExtractor : Extractor() {
         private fun rotl(v: Int, n: Int): Int = (v shl n) or (v ushr (32 - n))
 
         private fun poly1305(key: ByteArray, msg: ByteArray): ByteArray {
-            val p = java.math.BigInteger.TWO.pow(130)
+            val p = java.math.BigInteger.valueOf(2).pow(130)
                 .subtract(java.math.BigInteger.valueOf(5))
             var r = bytesLeBI(key, 0, 16)
             r = r.and(java.math.BigInteger("0ffffffc0ffffffc0ffffffc0fffffff", 16))
