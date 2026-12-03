@@ -6,7 +6,6 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import com.tanasi.retrofit_jsoup.converter.JsoupConverterFactory
 import com.streamflixreborn.streamflix.adapters.AppAdapter
 import com.streamflixreborn.streamflix.database.AniWorldDatabase
 import com.streamflixreborn.streamflix.database.dao.TvShowDao
@@ -16,659 +15,340 @@ import com.streamflixreborn.streamflix.models.Episode
 import com.streamflixreborn.streamflix.models.Genre
 import com.streamflixreborn.streamflix.models.Movie
 import com.streamflixreborn.streamflix.models.People
-import com.streamflixreborn.streamflix.models.Season
 import com.streamflixreborn.streamflix.models.TvShow
 import com.streamflixreborn.streamflix.models.Video
-import com.streamflixreborn.streamflix.providers.SerienStreamProvider.SerienStreamService
 import com.streamflixreborn.streamflix.utils.AniWorldUpdateTvShowWorker
 import com.streamflixreborn.streamflix.utils.DnsResolver
+import com.streamflixreborn.streamflix.utils.NetworkClient
 import com.streamflixreborn.streamflix.utils.TmdbUtils
+import com.streamflixreborn.streamflix.utils.UserPreferences
+import com.streamflixreborn.streamflix.utils.WebViewResolver
+import com.tanasi.retrofit_jsoup.converter.JsoupConverterFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import okhttp3.Cache
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.ResponseBody
-import okhttp3.dnsoverhttps.DnsOverHttps
-import org.jsoup.Jsoup
+import org.json.JSONObject
 import org.jsoup.nodes.Document
 import retrofit2.Response
 import retrofit2.Retrofit
-import retrofit2.converter.gson.GsonConverterFactory
-import retrofit2.http.Field
+import retrofit2.http.FieldMap
 import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
-import retrofit2.http.Headers
+import retrofit2.http.Header
 import retrofit2.http.POST
-import retrofit2.http.Path
+import retrofit2.http.Query
 import retrofit2.http.Url
-import java.io.File
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
-import java.util.Locale
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
-import com.streamflixreborn.streamflix.utils.UserPreferences
 
 object AniWorldProvider : Provider {
-
-
     private const val DEFAULT_BASE_URL = "https://aniworld.to/"
-
+    private const val chunkSize = 25
     override val name = "AniWorld"
-
     override val baseUrl: String
         get() = UserPreferences.resolveProviderBaseUrl(name, DEFAULT_BASE_URL)
-
     override val logo: String
-        get() = "${baseUrl.trimEnd('/')}/public/img/facebook.jpg"
+        get() = "${baseUrl.trimEnd('/')}/assets/logos/logo.svg"
     override val language = "de"
 
-    @Volatile
-    private var cachedService: Service? = null
-
-    @Volatile
-    private var cachedServiceBaseUrl: String? = null
-
+    @Volatile private var cachedService: Service? = null
+    @Volatile private var cachedServiceBaseUrl: String? = null
     private val service: Service
-        get() {
-            val currentBaseUrl = baseUrl.trimEnd('/') + "/"
-            val currentService = cachedService
-
-            if (currentService != null && cachedServiceBaseUrl == currentBaseUrl) {
-                return currentService
-            }
-
-            return synchronized(this) {
-                val synchronizedService = cachedService
-
-                if (
-                    synchronizedService != null &&
-                    cachedServiceBaseUrl == currentBaseUrl
-                ) {
-                    synchronizedService
-                } else {
-                    Service.build(currentBaseUrl).also {
-                        cachedService = it
-                        cachedServiceBaseUrl = currentBaseUrl
-                    }
-                }
-            }
+        get() = synchronized(this) {
+            val current = baseUrl.trimEnd('/') + "/"
+            cachedService?.takeIf { cachedServiceBaseUrl == current }
+                ?: Service.build(current).also { cachedService = it; cachedServiceBaseUrl = current }
         }
-
-    private fun siteUrl(path: String): String =
-        "${baseUrl.trimEnd('/')}/${path.trimStart('/')}"
 
     private var tvShowDao: TvShowDao? = null
     private var isWorkerScheduled = false
     private lateinit var appContext: Context
-
     private var preloadJob: Job? = null
     private val providerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
+    private val preloadMutex = Mutex()
+    private val redirectMutex = Mutex()
     private val cacheLock = Any()
+    private val seriesCache = mutableListOf<TvShow>()
+    @Volatile private var isSeriesCacheLoaded = false
+    @Volatile private var webViewResolver: WebViewResolver? = null
 
     fun initialize(context: Context) {
-        if (AniWorldProvider.tvShowDao == null) {
-            AniWorldProvider.tvShowDao = AniWorldDatabase.getInstance(context).tvShowDao()
-
-            this.appContext = context.applicationContext
-
-        }
-        if (!AniWorldProvider.isWorkerScheduled) {
+        appContext = context.applicationContext
+        if (tvShowDao == null) tvShowDao = AniWorldDatabase.getInstance(context).tvShowDao()
+        if (!isWorkerScheduled) {
             scheduleUpdateWorker(context)
-            AniWorldProvider.isWorkerScheduled = true
+            isWorkerScheduled = true
         }
     }
 
-
     private fun scheduleUpdateWorker(context: Context) {
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
+        val request = OneTimeWorkRequestBuilder<AniWorldUpdateTvShowWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
-
-        val workRequest = OneTimeWorkRequestBuilder<AniWorldUpdateTvShowWorker>()
-            .setConstraints(constraints)
-            .build()
-
         WorkManager.getInstance(context).enqueueUniqueWork(
-            "AniWorldUpdateTvShowWorker",
-            ExistingWorkPolicy.KEEP,
-            workRequest
+            "AniWorldUpdateTvShowWorker", ExistingWorkPolicy.KEEP, request
         )
     }
 
-    private fun getDao(): TvShowDao {
-        return tvShowDao ?: throw IllegalStateException("AniWorldProvider not initialized")
-    }
+    private fun getDao(): TvShowDao = tvShowDao
+        ?: throw IllegalStateException("AniWorldProvider not initialized")
+
+    private fun siteUrl(path: String): String = AniWorldParser.absoluteUrl(baseUrl, path)
+        ?: throw IllegalArgumentException("Ungültige AniWorld-Adresse")
+
+    private fun animePath(id: String): String = "anime/${AniWorldParser.contentId(id)}"
 
     override suspend fun getHome(): List<Category> {
         preloadSeriesAlphabetAsync()
-        val document = service.getHome()
-
-        val categories = mutableListOf<Category>()
-
-        categories.add(
-            Category(
-                name = "Beliebt bei AniWorld",
-                list = document.select("div.container > div:nth-child(7) > div.previews div.coverListItem")
-                    .map {
-                        TvShow(
-                            id = it.selectFirst("a")
-                                ?.attr("href")?.substringAfter("/anime/stream/")
-                                ?: "",
-                            title = it.selectFirst("a h3")
-                                ?.text()
-                                ?: "",
-                            poster = it.selectFirst("img")
-                                ?.attr("data-src")?.let { src -> siteUrl(src) },
-                        )
-                    }
-            )
-        )
-
-        categories.add(
-            Category(
-                name = "Neue Animes",
-                list = document.select("div.container > div:nth-child(11) > div.previews div.coverListItem")
-                    .map {
-                        TvShow(
-                            id = it.selectFirst("a")
-                                ?.attr("href")?.substringAfter("/anime/stream/")
-                                ?: "",
-                            title = it.selectFirst("a h3")
-                                ?.text()
-                                ?: "",
-                            poster = it.selectFirst("img")
-                                ?.attr("data-src")?.let { src -> siteUrl(src) },
-                        )
-                    }
-            )
-        )
-
-        categories.add(
-            Category(
-                name = "Derzeit beliebte Animes",
-                list = document.select("div.container > div:nth-child(16) > div.previews div.coverListItem")
-                    .map {
-                        TvShow(
-                            id = it.selectFirst("a")
-                                ?.attr("href")?.substringAfter("/anime/stream/")
-                                ?: "",
-                            title = it.selectFirst("a h3")
-                                ?.text()
-                                ?: "",
-                            poster = it.selectFirst("img")
-                                ?.attr("data-src")?.let { src -> siteUrl(src) },
-                        )
-                    }
-            )
-        )
-
-        return categories
+        return AniWorldParser.home(service.document("."), baseUrl)
     }
 
     override suspend fun search(query: String, page: Int): List<AppAdapter.Item> {
-        if (query.isEmpty()) {
-            val document = service.getGenres()
-
-            val genres = document.select("#seriesContainer h3").map {
-                Genre(
-                    id = it.text().lowercase(Locale.getDefault()),
-                    name = it.text(),
-                )
-            }
-
-            return genres
+        if (page < 1) return emptyList()
+        if (query.isBlank()) {
+            if (page > 1) return emptyList()
+            return AniWorldParser.genres(service.document("suche"))
         }
-
-        val lowerQuery = query.trim().lowercase(Locale.getDefault())
-        val limit = chunkSize
-        val offset = (page - 1) * chunkSize
-        val results = getDao().searchTvShows(lowerQuery, limit, offset)
-        return results
+        // The website requires at least three characters. Keep short titles such as "86" searchable.
+        if (query.trim().length < 3) {
+            if (!isSeriesCacheLoaded) preloadSeriesAlphabet()
+            return synchronized(cacheLock) {
+                seriesCache.filter { it.title.contains(query.trim(), ignoreCase = true) }
+                    .drop((page - 1) * chunkSize).take(chunkSize)
+            }
+        }
+        // AniWorld V2 uses GET /suche?term=..., not the retired AJAX endpoint.
+        return AniWorldParser.listing(service.search(query.trim(), page), baseUrl)
     }
 
-    override suspend fun getMovies(page: Int): List<Movie> {
-        throw Exception("Keine Filme verfügbar")
-    }
+    override suspend fun getMovies(page: Int): List<Movie> = throw Exception("Keine Filme verfügbar")
+    override suspend fun getMovie(id: String): Movie = throw Exception("Keine Filme verfügbar")
 
     override suspend fun getTvShows(page: Int): List<TvShow> {
-        val fromIndex = (page - 1) * chunkSize
-        val toIndex = page * chunkSize
-
-        if (!isSeriesCacheLoaded) {
-            var cachedShows = emptyList<TvShow>()
-            try {
-                cachedShows = getDao().getAll().first()
-            } catch (exception: Exception) {
-                // ignore for now
-            }
-            if (cachedShows.isNotEmpty()) {
-                synchronized(cacheLock) {
-                    seriesCache.clear()
-                    seriesCache.addAll(cachedShows)
-                    isSeriesCacheLoaded = true
-                }
-            } else {
-                preloadSeriesAlphabet()
-            }
-        }
-        preloadSeriesAlphabetAsync()
-        synchronized(cacheLock) {
-            if (fromIndex >= seriesCache.size) return emptyList()
-            val actualToIndex = minOf(toIndex, seriesCache.size)
-            return seriesCache.subList(fromIndex, actualToIndex).toList()
-        }
-    }
-
-    override suspend fun getMovie(id: String): Movie {
-        throw Exception("Keine Filme verfügbar")
+        if (page < 1) return emptyList()
+        if (!isSeriesCacheLoaded) preloadSeriesAlphabet()
+        return getSeriesChunk(page - 1)
     }
 
     override suspend fun getTvShow(id: String): TvShow {
-        val document = service.getAnime(id)
-
-        val tvShow = TvShow(
-            id = id,
-            title = document.selectFirst("h1 > span")
-                ?.text()
-                ?: "",
-            overview = document.selectFirst("p.seri_des")
-                ?.attr("data-full-description"),
-            released = document.selectFirst("div.series-title > small > span:nth-child(1)")
-                ?.text()
-                ?: "",
-            trailer = document.selectFirst("div[itemprop='trailer'] a")
-                ?.attr("href"),
-            poster = document.selectFirst("div.seriesCoverBox img")
-                ?.attr("data-src")?.let { siteUrl(it) },
-            banner = document.selectFirst("#series > section > div.backdrop")
-                ?.attr("style")
-                ?.replace("background-image: url(/", "")?.replace(")", "")
-                ?.let { siteUrl(it) },
-
-
-            seasons = document.select("#stream > ul:nth-child(1) > li")
-                .filter { it.select("a").isNotEmpty() }
-                .mapIndexed { index, it ->
-                    val seasonText = it.selectFirst("a")?.text() ?: ""
-                    val seasonNumber = when {
-                        seasonText.contains("Filme", true) || seasonText.contains("Specials", true) -> 0
-                        else -> Regex("""\d+""").find(seasonText)?.value?.toIntOrNull() ?: (index + 1)
-                    }
-                    Season(
-                        id = it.selectFirst("a")
-                            ?.attr("href")?.substringAfter("/anime/stream/")
-                            ?: "",
-                        number = seasonNumber,
-                        title = it.selectFirst("a")?.attr("title") ?: seasonText,
-                    )
-                },
-            genres = document.select(".genres li").map {
-                Genre(
-                    id = it.selectFirst("a")
-                        ?.text()?.lowercase(Locale.getDefault())
-                        ?: "",
-                    name = it.selectFirst("a")
-                        ?.text()
-                        ?: "",
-                )
+        val document = service.document(animePath(id))
+        val local = AniWorldParser.details(document, id, baseUrl)
+        val tmdb = TmdbUtils.getTvShow(local.title, language = language) ?: return local
+        return local.copy(
+            overview = tmdb.overview ?: local.overview,
+            rating = tmdb.rating ?: local.rating,
+            trailer = tmdb.trailer ?: local.trailer,
+            banner = tmdb.banner ?: local.banner,
+            imdbId = tmdb.imdbId,
+            seasons = local.seasons.map { season ->
+                season.copy(poster = tmdb.seasons.find { it.number == season.number }?.poster)
             },
-            directors = document.select(".cast li[itemprop='director']").map {
-                People(
-                    id = it.selectFirst("a")
-                        ?.attr("href")?.substringAfter("/animes/")
-                        ?: "",
-                    name = it.selectFirst("span")
-                        ?.text()
-                        ?: ""
-                )
-            },
-            cast = document.select(".cast li[itemprop='actor']").map {
-                People(
-                    id = it.selectFirst("a")
-                        ?.attr("href")?.substringAfter("/animes/")
-                        ?: "",
-                    name = it.selectFirst("span")
-                        ?.text()
-                        ?: "",
-                )
-            },
-        )
-
-        val tmdbTvShow = TmdbUtils.getTvShow(tvShow.title, language = language)
-
-        return tvShow.copy(
-            overview = tmdbTvShow?.overview ?: tvShow.overview,
-            rating = tmdbTvShow?.rating ?: tvShow.rating,
-            trailer = tmdbTvShow?.trailer ?: tvShow.trailer,
-            banner = tmdbTvShow?.banner ?: tvShow.banner,
-            imdbId = tmdbTvShow?.imdbId,
-            seasons = tvShow.seasons.map { season ->
-                season.copy(
-                    poster = tmdbTvShow?.seasons?.find { it.number == season.number }?.poster
-                )
-            },
-            cast = tvShow.cast.map { person ->
-                val tmdbPerson = tmdbTvShow?.cast?.find { it.name.equals(person.name, ignoreCase = true) }
-                person.copy(image = tmdbPerson?.image)
+            cast = local.cast.map { person ->
+                person.copy(image = tmdb.cast.find { it.name.equals(person.name, true) }?.image)
             }
         )
     }
 
     override suspend fun getEpisodesBySeason(seasonId: String): List<Episode> {
-        val (tvShowId, season) = seasonId.split("/")
-
-        val document = service.getSeason(tvShowId, season)
-
-        val tmdbTvShow = TmdbUtils.getTvShow(document.selectFirst("h1 > span")?.text() ?: "", language = language)
-        val seasonNumber = when {
-            season.contains("Filme", true) || season.contains("Specials", true) -> 0
-            else -> Regex("""\d+""").find(season)?.value?.toIntOrNull() ?: 1
+        val id = AniWorldParser.contentId(seasonId)
+        val season = Regex("staffel-(\\d+)").find(id)?.groupValues?.get(1)?.toIntOrNull()
+            ?: throw IllegalArgumentException("Ungültige AniWorld-Staffel")
+        val document = service.document(animePath(id))
+        val episodes = AniWorldParser.episodes(document)
+        val title = document.selectFirst("h1")?.text()?.trim().orEmpty()
+        val tmdb = TmdbUtils.getTvShow(title, language = language)
+        val metadata = tmdb?.let { TmdbUtils.getEpisodesBySeason(it.id, season, language = language) }.orEmpty()
+        return episodes.map { episode ->
+            val detail = metadata.find { it.number == episode.number }
+            episode.copy(title = detail?.title ?: episode.title, poster = detail?.poster,
+                overview = detail?.overview)
         }
-        val tmdbEpisodes = tmdbTvShow?.let { TmdbUtils.getEpisodesBySeason(it.id, seasonNumber, language = language) } ?: emptyList()
-
-        val episodes = document.select("tbody tr").map {
-            val epNumber = it.selectFirst("meta")?.attr("content")?.toIntOrNull() ?: 0
-            val tmdbEp = tmdbEpisodes.find { it.number == epNumber }
-            
-            Episode(
-                id = it.selectFirst("a")
-                    ?.attr("href")?.substringAfter("/anime/stream/")
-                    ?: "",
-                number = epNumber,
-                title = tmdbEp?.title ?: it.selectFirst("strong")?.text(),
-                poster = tmdbEp?.poster,
-                overview = tmdbEp?.overview
-            )
-        }
-
-        return episodes
     }
 
     override suspend fun getGenre(id: String, page: Int): Genre {
-        if (page > 1) return Genre(id, "")
-
-        val document = service.getGenre(id, page)
-
-        val genre = Genre(
-            id = id,
-            name = document.selectFirst("h1")
-                ?.text()?.substringBefore(" Animes")
-                ?: "",
-
-            shows = document.select(".seriesListContainer > div").map {
-                TvShow(
-                    id = it.selectFirst("a")
-                        ?.attr("href")?.substringAfter("/anime/stream/")
-                        ?: "",
-                    title = it.selectFirst("h3")
-                        ?.text()
-                        ?: "",
-                    poster = it.selectFirst("img")
-                        ?.attr("data-src")?.let { src -> siteUrl(src) },
-                )
-            }
-        )
-
-        return genre
+        val document = service.genre("genre/${id.trim('/')}", page)
+        return Genre(id = id, name = document.selectFirst("h1")?.text()?.trim() ?: id,
+            shows = AniWorldParser.listing(document, baseUrl))
     }
 
     override suspend fun getPeople(id: String, page: Int): People {
-        if (page > 1) return People(id, "")
-
-        val document = service.getPeople(id)
-
-        val people = People(
-            id = id,
-            name = document.selectFirst("h1 strong")
-                ?.text()
-                ?: "",
-
-            filmography = document.select(".seriesListContainer > div").map {
-                TvShow(
-                    id = it.selectFirst("a")
-                        ?.attr("href")?.substringAfter("/anime/stream/")
-                        ?: "",
-                    title = it.selectFirst("h3")
-                        ?.text() ?: "",
-                    poster = it.selectFirst("img")
-                        ?.attr("data-src")?.let { src -> siteUrl(src) },
-                )
-            }
-        )
-
-        return people
+        val document = service.people(id.trim('/'), page)
+        return People(id = id, name = document.selectFirst("h1")?.text()?.trim().orEmpty(),
+            filmography = AniWorldParser.listing(document, baseUrl))
     }
 
     override suspend fun getServers(id: String, videoType: Video.Type): List<Video.Server> {
-        val (tvShowId, seasonId, episodeId) = id.split("/")
+        val episode = AniWorldParser.contentId(id)
+        return AniWorldParser.servers(service.document(animePath(episode)), episode, baseUrl)
+    }
 
-        val document = service.getEpisode(tvShowId, seasonId, episodeId)
-
-        val servers = document.select("div.hosterSiteVideo > ul > li").mapNotNull {
-            val redirectUrl = it.selectFirst("a")
-                ?.attr("href")?.let { href -> siteUrl(href) }
-                ?: return@mapNotNull null
-
-            val name = it.selectFirst("h4")
-                ?.text()?.let { name ->
-                    name + when (it.attr("data-lang-key")) {
-                        "1" -> " - DUB"
-                        "2" -> " - SUB English"
-                        "3" -> " - SUB"
-                        else -> ""
-                    }
-                }
-                ?: ""
-
-            Video.Server(
-                id = name,
-                name = name,
-                src = redirectUrl,
-            )
-        }
-
-        return servers
+    private fun isExternalPlayer(url: String): Boolean {
+        val host = url.toHttpUrlOrNull()?.host ?: return false
+        val siteHosts = setOf(baseUrl.toHttpUrlOrNull()?.host, "aniworld.to", "aniworld.cc", "aniworld.io")
+        return siteHosts.none { it != null && (host == it || host.endsWith(".$it")) } &&
+            host != "cloudflare.com" && !host.endsWith(".cloudflare.com")
     }
 
     override suspend fun getVideo(server: Video.Server): Video {
-        val response = service.getRedirectLink(server.src)
-            .let { response -> response.raw() as okhttp3.Response }
-        val videoUrl = response.request.url
-
-        val link = when (server.name) {
-            "VOE" -> "https://voe.sx${videoUrl.encodedPath}"
-            else -> videoUrl.toString()
+        val episodeId = server.id.substringBefore('#')
+        val episodeUrl = siteUrl(animePath(episodeId))
+        // Only resolve the selected host. Slow or challenged hosts never delay the server list.
+        val direct = try {
+            service.redirect(server.src, episodeUrl).raw().request.url.toString()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
+        if (direct != null && isExternalPlayer(direct)) return Extractor.extract(direct, server)
 
-        return Extractor.extract(link)
+        val link = redirectMutex.withLock {
+            val resolver = webViewResolver ?: WebViewResolver(appContext, requireTvConfirmation = true)
+                .also { webViewResolver = it }
+            val selectedId = JSONObject.quote(server.id.substringAfter('#'))
+            val selectedUrl = JSONObject.quote(server.src)
+            // Let the site's own UI handle verification. Reuse its session for the final POST.
+            val result = resolver.getResult(
+                url = episodeUrl,
+                headers = mapOf("User-Agent" to NetworkClient.USER_AGENT, "Referer" to baseUrl),
+                showImmediately = true,
+                completion = { url, html, _ ->
+                    isExternalPlayer(url) || AniWorldParser.gateFields(html) != null
+                },
+                pageReadyScriptProvider = { url, _, _ ->
+                    if (isExternalPlayer(url)) null else """
+                        (function() {
+                          var form = document.getElementById('player-prepare-form');
+                          if (!form) return;
+                          // Keep the solved token for the native redirect request, even if
+                          // the user presses the site's Continue button between polls.
+                          if (!form.dataset.streamflixCapture) {
+                            form.dataset.streamflixCapture = '1';
+                            form.addEventListener('submit', function(event) {
+                              event.preventDefault();
+                            }, true);
+                          }
+                          var token = form.querySelector('[name="t"]');
+                          if (!token || !token.value) {
+                            var buttons = document.querySelectorAll('button[data-play-url]');
+                            var selected = null;
+                            for (var i = 0; i < buttons.length; i++) {
+                              if (buttons[i].getAttribute('data-link-id') === $selectedId ||
+                                  new URL(buttons[i].getAttribute('data-play-url'), location.href).href === $selectedUrl) {
+                                selected = buttons[i]; break;
+                              }
+                            }
+                            if (selected) {
+                              selected.click();
+                            }
+                          }
+                          var csrf = form.querySelector('[name="_token"]');
+                          var cf = form.querySelector('[name="cf-turnstile-response"]');
+                          var altcha = form.querySelector('[name="altcha"]');
+                          var response = cf && cf.value ? cf : altcha;
+                          if (token && token.value && csrf && csrf.value && response && response.value) {
+                            form.setAttribute('data-streamflix-csrf', csrf.value);
+                            form.setAttribute('data-streamflix-t', token.value);
+                            form.setAttribute('data-streamflix-response', response.value);
+                            form.setAttribute('data-streamflix-parameter', response.name);
+                          }
+                        })();
+                    """.trimIndent()
+                }
+            )
+            result.finalUrl?.takeIf(::isExternalPlayer)?.let { return@withLock it }
+            val fields = AniWorldParser.gateFields(result.html)
+                ?: throw Exception("AniWorld: Bitte die Video-Verifizierung abschließen und erneut versuchen.")
+            val verificationPage = result.finalUrl ?: episodeUrl
+            val gateUrl = AniWorldParser.absoluteUrl(verificationPage, "/r")
+                ?: throw Exception("AniWorld: Ungültige Hoster-Weiterleitung.")
+            val resolved = service.submitGate(gateUrl, fields, result.cookies, verificationPage)
+                .raw().request.url.toString()
+            if (!isExternalPlayer(resolved)) throw Exception("AniWorld: Die Hoster-Weiterleitung ist noch nicht freigegeben.")
+            resolved
+        }
+        // Keep host metadata for rotating VOE aliases rather than rewriting the host or losing its query.
+        return Extractor.extract(link, server)
     }
-
-
-    private val seriesCache = mutableListOf<TvShow>()
-    private const val chunkSize = 25
-    private var isSeriesCacheLoaded = false
 
     private fun preloadSeriesAlphabetAsync() {
-        if (preloadJob?.isActive == true) return
+        if (preloadJob?.isActive == true || isSeriesCacheLoaded) return
         preloadJob = providerScope.launch {
-            runCatching { preloadSeriesAlphabet() }
+            try {
+                preloadSeriesAlphabet()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The next catalog request can retry. Search uses the live site independently.
+            }
         }
     }
 
-    private suspend fun preloadSeriesAlphabet() {
-        val document = service.getAnimesAlphabet()
-        val elements = document.select(".genre > ul > li")
-
-        val loadedShows = elements.map {
-            TvShow(
-                id = it.selectFirst("a[data-alternative-title]")
-                    ?.attr("href")?.substringAfter("/anime/stream/")
-                    ?: "",
-                title = it.selectFirst("a[data-alternative-title]")
-                    ?.text()
-                    ?: "",
-                overview = "",
-            )
-        }
+    private suspend fun preloadSeriesAlphabet() = preloadMutex.withLock {
+        if (isSeriesCacheLoaded) return@withLock
+        val loaded = AniWorldParser.alphabet(service.document("animes?by=alpha"))
+        if (loaded.isEmpty()) throw Exception("AniWorld: Der Anime-Katalog konnte nicht geladen werden.")
         val dao = getDao()
-        val existingIds = dao.getAllIds()
-        val newShows = loadedShows.filter { it.id !in existingIds }
-
-        if (newShows.isNotEmpty()) {
-            dao.insertAll(newShows)
-        }
-        val allShows = dao.getAll().first()
+        val existing = dao.getAll().first().associateBy { it.id }
+        // Insert new titles only: Room REPLACE would erase favorites and watch history.
+        val newShows = loaded.filter { it.id !in existing }
+        if (newShows.isNotEmpty()) dao.insertAll(newShows)
         synchronized(cacheLock) {
             seriesCache.clear()
-            seriesCache.addAll(allShows)
+            seriesCache.addAll(loaded.map { existing[it.id] ?: it })
             isSeriesCacheLoaded = true
         }
-
         scheduleUpdateWorker(appContext)
     }
 
-    fun invalidateCache() {
-        synchronized(cacheLock) {
-            seriesCache.clear()
-            isSeriesCacheLoaded = false
-        }
+    fun invalidateCache() = synchronized(cacheLock) {
+        seriesCache.clear()
+        isSeriesCacheLoaded = false
     }
 
-    fun getSeriesChunk(pageIndex: Int): List<TvShow> {
-        val fromIndex = pageIndex * chunkSize
-        if (fromIndex >= seriesCache.size) return emptyList()
-        val toIndex = minOf(fromIndex + chunkSize, seriesCache.size)
-        return seriesCache.subList(fromIndex, toIndex)
+    fun getSeriesChunk(pageIndex: Int): List<TvShow> = synchronized(cacheLock) {
+        val from = pageIndex * chunkSize
+        if (from < 0 || from >= seriesCache.size) emptyList()
+        else seriesCache.subList(from, minOf(from + chunkSize, seriesCache.size)).toList()
     }
 
-    fun getTotalPages(): Int {
-        return (seriesCache.size + chunkSize - 1) / chunkSize
-    }
-
+    fun getTotalPages(): Int = synchronized(cacheLock) { (seriesCache.size + chunkSize - 1) / chunkSize }
 
     private interface Service {
         companion object {
-            private fun getOkHttpClient(): OkHttpClient {
-                val appCache = Cache(File("cacheDir", "okhttpcache"), 10 * 1024 * 1024)
-                val clientBuilder = OkHttpClient.Builder()
-                    .cache(appCache)
+            fun build(baseUrl: String): Service {
+                val client = OkHttpClient.Builder()
+                    .dns(DnsResolver.doh)
+                    .cookieJar(NetworkClient.cookieJar)
                     .readTimeout(30, TimeUnit.SECONDS)
                     .connectTimeout(30, TimeUnit.SECONDS)
-                return clientBuilder
-                    .dns(DnsResolver.doh)
-                    .build()
-            }
-
-            private fun getUnsafeOkHttpClient(): OkHttpClient {
-                try {
-                    val trustAllCerts = arrayOf<TrustManager>(
-                        object : X509TrustManager {
-                            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
-                            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
-                            override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-                        }
-                    )
-                    val sslContext = SSLContext.getInstance("SSL")
-                    sslContext.init(null, trustAllCerts, SecureRandom())
-                    val sslSocketFactory = sslContext.socketFactory
-
-                    val appCache = Cache(File("cacheDir", "okhttpcache"), 10 * 1024 * 1024)
-                    val clientBuilder = OkHttpClient.Builder()
-                        .cache(appCache)
-                        .readTimeout(30, TimeUnit.SECONDS)
-                        .connectTimeout(30, TimeUnit.SECONDS)
-                        .sslSocketFactory(sslSocketFactory, trustAllCerts[0] as X509TrustManager)
-                        .hostnameVerifier { _, _ -> true }
-
-                    return clientBuilder
-                        .dns(DnsResolver.doh)
-                        .followRedirects(true)
-                        .followSslRedirects(true)
-                        .build()
-                } catch (e: Exception) {
-                    throw RuntimeException(e)
-                }
-            }
-
-            fun build(baseUrl: String): Service {
-                val client = getOkHttpClient()
-                val retrofit = Retrofit.Builder()
-                    .baseUrl(baseUrl)
+                    .addInterceptor { chain ->
+                        chain.proceed(chain.request().newBuilder()
+                            .header("User-Agent", NetworkClient.USER_AGENT)
+                            .header("Accept-Language", "de-DE,de;q=0.9,en;q=0.7")
+                            .build())
+                    }.build()
+                return Retrofit.Builder().baseUrl(baseUrl).client(client)
                     .addConverterFactory(JsoupConverterFactory.create())
-                    .addConverterFactory(GsonConverterFactory.create())
-                    .client(client)
-                    .build()
-                return retrofit.create(Service::class.java)
-            }
-
-            fun buildUnsafe(baseUrl: String): Service {
-                val client = getUnsafeOkHttpClient()
-                val retrofit = Retrofit.Builder()
-                    .baseUrl(baseUrl)
-                    .addConverterFactory(JsoupConverterFactory.create())
-                    .addConverterFactory(GsonConverterFactory.create())
-                    .client(client)
-                    .build()
-                return retrofit.create(Service::class.java)
+                    .build().create(Service::class.java)
             }
         }
 
-        @GET(".")
-        suspend fun getHome(): Document
-
-        @POST("ajax/search")
-        @FormUrlEncoded
-        suspend fun search(@Field("keyword") query: String): List<SearchItem>
-
-        @GET("animes-genres")
-        suspend fun getGenres(): Document
-
-        @GET("animes-alphabet")
-        suspend fun getAnimesAlphabet(): Document
-
-        @GET("anime/stream/{id}")
-        suspend fun getAnime(@Path("id") id: String): Document
-
-        @GET("anime/stream/{tvShowId}/{seasonId}")
-        suspend fun getSeason(
-            @Path("tvShowId") tvShowId: String,
-            @Path("seasonId") seasonId: String,
-        ): Document
-
-        @GET("genre/{id}/{page}")
-        suspend fun getGenre(
-            @Path("id") id: String,
-            @Path("page") page: Int,
-        ): Document
-
-        @GET("animes/{id}")
-        suspend fun getPeople(@Path("id", encoded = true) id: String): Document
-
-        @GET("anime/stream/{tvShowId}/{seasonId}/{episodeId}")
-        suspend fun getEpisode(
-            @Path("tvShowId") tvShowId: String,
-            @Path("seasonId") seasonId: String,
-            @Path("episodeId") episodeId: String,
-        ): Document
-
-        @GET
-        @Headers("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-        suspend fun getRedirectLink(@Url url: String): Response<ResponseBody>
-
-
-        data class SearchItem(
-            val title: String,
-            val description: String,
-            val link: String,
-        )
+        @GET suspend fun document(@Url path: String): Document
+        @GET("suche?type=shows") suspend fun search(@Query("term") query: String, @Query("page") page: Int): Document
+        @GET suspend fun genre(@Url path: String, @Query("page") page: Int): Document
+        @GET suspend fun people(@Url path: String, @Query("page") page: Int): Document
+        @GET suspend fun redirect(@Url url: String, @Header("Referer") referer: String): Response<ResponseBody>
+        @POST @FormUrlEncoded
+        suspend fun submitGate(@Url url: String, @FieldMap fields: Map<String, String>, @Header("Cookie") cookies: String,
+            @Header("Referer") referer: String): Response<ResponseBody>
     }
 }
