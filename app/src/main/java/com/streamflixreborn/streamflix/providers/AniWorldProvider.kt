@@ -56,7 +56,16 @@ object AniWorldProvider : Provider {
     override val baseUrl: String
         get() = UserPreferences.resolveProviderBaseUrl(name, DEFAULT_BASE_URL)
     override val logo: String
-        get() = "${baseUrl.trimEnd('/')}/assets/logos/logo.svg"
+        get() {
+            val originalLogo = "${baseUrl.trimEnd('/')}/assets/logos/logo.svg"
+            return "https://wsrv.nl/"
+                .toHttpUrlOrNull()!!
+                .newBuilder()
+                .addQueryParameter("url", originalLogo)
+                .addQueryParameter("bg", "637CF9")
+                .build()
+                .toString()
+        }
     override val language = "de"
 
     @Volatile private var cachedService: Service? = null
