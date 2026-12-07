@@ -109,9 +109,12 @@ object SubtitlePreference {
         val wantsCc = choice.endsWith(CC_SUFFIX)
         val language = choice.removeSuffix(CC_SUFFIX)
         val inLanguage = tracks.withIndex().filter { (_, track) -> track.languageCode() == language }
-        val best = inLanguage.firstOrNull { !it.value.isForced && it.value.isCc == wantsCc }
-            ?: inLanguage.firstOrNull { !it.value.isForced }
-            ?: inLanguage.firstOrNull()
+        // Among equal candidates the one already shown wins (provider default or legacy pick),
+        // as some servers list the same language twice and only one copy loads.
+        val ranked = inLanguage.sortedByDescending { it.value.isSelected }
+        val best = ranked.firstOrNull { !it.value.isForced && it.value.isCc == wantsCc }
+            ?: ranked.firstOrNull { !it.value.isForced }
+            ?: ranked.firstOrNull()
         return best?.let { Decision.Select(it.index) } ?: Decision.Keep
     }
 

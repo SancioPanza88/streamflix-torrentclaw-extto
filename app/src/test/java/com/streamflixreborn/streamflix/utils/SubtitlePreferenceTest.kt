@@ -106,6 +106,17 @@ class SubtitlePreferenceTest {
     }
 
     @Test
+    fun `a matching track already shown is kept over an equal one`() {
+        val tracks = listOf(
+            TextTrack("en", "English", isForced = false, isSelected = false),
+            TextTrack(null, "eng", isForced = false, isSelected = true),
+        )
+        assertEquals(Decision.Select(1), decide("en", tracks, audio = "en"))
+        val ccShown = tracks + TextTrack(null, "eng (SDH)", isForced = false, isSelected = false, isCc = true)
+        assertEquals(Decision.Select(2), decide("en+cc", ccShown, audio = "en"))
+    }
+
+    @Test
     fun `CC detection`() {
         assertTrue(SubtitlePreference.isCc(true, "English"))
         assertTrue(SubtitlePreference.isCc(false, "English - CC"))
