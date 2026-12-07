@@ -118,6 +118,22 @@ object SubtitlePreference {
         return best?.let { Decision.Select(it.index) } ?: Decision.Keep
     }
 
+    /**
+     * Index of another copy of [failed] (same language, plain or CC, forced or not) to show when
+     * [failed] cannot be loaded, skipping the copies in [excluded]; null when there is none.
+     */
+    fun replacementFor(tracks: List<TextTrack>, failed: Int, excluded: Set<Int> = emptySet()): Int? {
+        val broken = tracks.getOrNull(failed) ?: return null
+        val language = broken.languageCode() ?: return null
+        return tracks.indices.firstOrNull { index ->
+            val track = tracks[index]
+            index != failed && index !in excluded &&
+                track.languageCode() == language &&
+                track.isCc == broken.isCc &&
+                track.isForced == broken.isForced
+        }
+    }
+
     private fun TextTrack.languageCode(): String? =
         TrackLanguage.codeOf(language) ?: TrackLanguage.codeOf(label)
 }

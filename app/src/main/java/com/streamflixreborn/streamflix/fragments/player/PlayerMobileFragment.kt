@@ -1662,7 +1662,10 @@ class PlayerMobileFragment : Fragment() {
                     player,
                     isAllowed = ::isSubtitleAutoSelectAllowed,
                     isForcedAllowed = ::isForcedSubtitleAllowed,
-                ).also { player.addListener(it) }
+                ).also {
+                    player.addListener(it)
+                    player.addAnalyticsListener(it)
+                }
 
                 mediaSession = MediaSession.Builder(requireContext(), player)
                     .build()

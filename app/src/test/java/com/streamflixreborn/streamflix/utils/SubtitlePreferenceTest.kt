@@ -117,6 +117,20 @@ class SubtitlePreferenceTest {
     }
 
     @Test
+    fun `a broken track is replaced by another copy of the same language and variant`() {
+        val tracks = listOf(
+            TextTrack("en", "English", isForced = false, isSelected = false),
+            TextTrack("en", "English (SDH)", isForced = false, isSelected = true, isCc = true),
+            TextTrack(null, "eng", isForced = false, isSelected = false),
+            TextTrack(null, "eng (SDH)", isForced = false, isSelected = false, isCc = true),
+        )
+        assertEquals(3, SubtitlePreference.replacementFor(tracks, failed = 1))
+        assertEquals(2, SubtitlePreference.replacementFor(tracks, failed = 0))
+        assertNull(SubtitlePreference.replacementFor(tracks, failed = 1, excluded = setOf(3)))
+        assertNull(SubtitlePreference.replacementFor(vixTracks(), failed = FULL_EN))
+    }
+
+    @Test
     fun `CC detection`() {
         assertTrue(SubtitlePreference.isCc(true, "English"))
         assertTrue(SubtitlePreference.isCc(false, "English - CC"))

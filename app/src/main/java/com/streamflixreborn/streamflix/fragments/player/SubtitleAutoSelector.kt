@@ -1,9 +1,15 @@
 package com.streamflixreborn.streamflix.fragments.player
 
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import java.io.IOException
 import com.streamflixreborn.streamflix.utils.SubtitlePreference
 import com.streamflixreborn.streamflix.utils.UserPreferences
 
@@ -12,6 +18,9 @@ import com.streamflixreborn.streamflix.utils.UserPreferences
  * a video are known. Runs once per video and audio language, so it never overrides a track the
  * user picks by hand afterwards.
  *
+ * When the subtitle track being shown fails to load (some servers list a language twice and one
+ * copy is broken), another copy of the same language and variant is shown instead.
+ *
  * @param isAllowed false when automatic subtitles are disabled for the current server.
  * @param isForcedAllowed whether forced subtitles may show (forced-subtitle settings).
  */
@@ -19,13 +28,41 @@ class SubtitleAutoSelector(
     private val player: Player,
     private val isAllowed: () -> Boolean,
     private val isForcedAllowed: () -> Boolean,
-) : Player.Listener {
+) : Player.Listener, AnalyticsListener {
 
     private var appliedKey: String? = null
+    private val failedTracks = mutableSetOf<String>()
 
     /** Applies the remembered choice again on the next track change (a new video is loading). */
     fun reset() {
         appliedKey = null
+        failedTracks.clear()
+    }
+
+    override fun onLoadError(
+        eventTime: AnalyticsListener.EventTime,
+        loadEventInfo: LoadEventInfo,
+        mediaLoadData: MediaLoadData,
+        error: IOException,
+        wasCanceled: Boolean,
+    ) {
+        val format = mediaLoadData.trackFormat ?: return
+        val isText = mediaLoadData.trackType == C.TRACK_TYPE_TEXT ||
+            MimeTypes.getTrackType(format.sampleMimeType) == C.TRACK_TYPE_TEXT
+        if (!isText) return
+
+        val candidates = textTracks(player.currentTracks)
+        val failed = candidates.indexOfFirst { it.track.isSelected && it.format.sameTrackAs(format) }
+        if (failed < 0 || !failedTracks.add(candidates[failed].format.trackKey())) return
+
+        val excluded = candidates.indices.filter { candidates[it].format.trackKey() in failedTracks }.toSet()
+        val replacement = SubtitlePreference.replacementFor(candidates.map { it.track }, failed, excluded)
+            ?: return
+        val target = candidates[replacement]
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setOverrideForType(TrackSelectionOverride(target.group.mediaTrackGroup, target.trackIndex))
+            .build()
     }
 
     override fun onTracksChanged(tracks: Tracks) {
@@ -69,7 +106,16 @@ class SubtitleAutoSelector(
         val group: Tracks.Group,
         val trackIndex: Int,
         val track: SubtitlePreference.TextTrack,
-    )
+    ) {
+        val format: Format get() = group.getTrackFormat(trackIndex)
+    }
+
+    // Track ids in Tracks carry a period prefix ("0:subs:English") that load events do not.
+    private fun Format.sameTrackAs(other: Format): Boolean =
+        if (id != null && other.id != null) id == other.id || id!!.substringAfter(':') == other.id
+        else label == other.label && language == other.language
+
+    private fun Format.trackKey(): String = "${id}|${label}|${language}"
 
     private fun textTracks(tracks: Tracks): List<Candidate> =
         tracks.groups
