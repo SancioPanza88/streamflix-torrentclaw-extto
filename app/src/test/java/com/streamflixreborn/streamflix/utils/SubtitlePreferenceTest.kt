@@ -131,6 +131,15 @@ class SubtitlePreferenceTest {
     }
 
     @Test
+    fun `unknown audio uses the most recent choice`() {
+        val stored = mapOf("en" to "en+cc", "it" to "off", "last" to "off")
+        assertEquals("en+cc", SubtitlePreference.lookup("en") { stored[it] })
+        assertEquals("off", SubtitlePreference.lookup(SubtitlePreference.UNKNOWN_AUDIO) { stored[it] })
+        assertNull(SubtitlePreference.lookup("fr") { stored[it] })
+        assertEquals("en", SubtitlePreference.lookup(SubtitlePreference.UNKNOWN_AUDIO) { mapOf("und" to "en")[it] })
+    }
+
+    @Test
     fun `CC detection`() {
         assertTrue(SubtitlePreference.isCc(true, "English"))
         assertTrue(SubtitlePreference.isCc(false, "English - CC"))

@@ -541,12 +541,20 @@ object UserPreferences {
         set(value) = Key.AUDIO_LANGUAGE.setString(value)
 
     /** Subtitle choice made while listening to [audioKey], see [SubtitlePreference]. */
-    fun subtitleChoice(audioKey: String): String? =
-        subtitleChoices().optString(audioKey).ifEmpty { null }
+    fun subtitleChoice(audioKey: String): String? {
+        val choices = subtitleChoices()
+        return SubtitlePreference.lookup(audioKey) { choices.optString(it).ifEmpty { null } }
+    }
 
     fun setSubtitleChoice(audioKey: String, choice: String?) {
         val choices = subtitleChoices()
-        if (choice == null) choices.remove(audioKey) else choices.put(audioKey, choice)
+        if (choice == null) {
+            choices.remove(audioKey)
+            choices.remove(SubtitlePreference.LAST_CHOICE)
+        } else {
+            choices.put(audioKey, choice)
+            choices.put(SubtitlePreference.LAST_CHOICE, choice)
+        }
         Key.SUBTITLE_CHOICES.setString(choices.toString())
     }
 

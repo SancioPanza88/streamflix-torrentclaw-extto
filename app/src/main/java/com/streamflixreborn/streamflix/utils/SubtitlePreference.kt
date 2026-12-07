@@ -14,6 +14,8 @@ package com.streamflixreborn.streamflix.utils
  *   depends on the audio (the idea behind Apple "Automatic", Plex "Shown with foreign audio" and
  *   Jellyfin "Smart"): a choice made with Italian audio is not applied to English audio.
  *
+ * When the audio language is unknown (common on streaming servers) the most recent choice is used.
+ *
  * With no choice recorded for the current audio language nothing is changed, so the player
  * behaves exactly as before for that video.
  */
@@ -24,6 +26,18 @@ object SubtitlePreference {
 
     /** Key used when the audio track has no recognisable language. */
     const val UNKNOWN_AUDIO = "und"
+
+    /** Stored key holding the most recent choice, whatever the audio. */
+    const val LAST_CHOICE = "last"
+
+    /**
+     * Choice to apply for [audioKey], read through [stored]. Many servers do not tag the audio
+     * language: for unknown audio the most recent choice is used, so the preference still follows
+     * the user everywhere.
+     */
+    fun lookup(audioKey: String, stored: (String) -> String?): String? =
+        if (audioKey == UNKNOWN_AUDIO) stored(LAST_CHOICE) ?: stored(UNKNOWN_AUDIO)
+        else stored(audioKey)
 
     /** Suffix of a stored language choice for the CC (SDH) variant, e.g. "en+cc". */
     const val CC_SUFFIX = "+cc"
