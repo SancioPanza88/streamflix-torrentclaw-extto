@@ -103,6 +103,20 @@ object TrackLanguage {
             .distinct()
             .toTypedArray()
 
+    /** Name of the language [code] in [locale], capitalised: "Inglese" for "en" in Italian. */
+    fun displayName(code: String, locale: Locale): String =
+        Locale(code).getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
+
+    /** Numbers repeated names ("Inglese", "Inglese 2") so every entry of a menu can be told apart. */
+    fun numberDuplicates(names: List<String>): List<String> {
+        val seen = mutableMapOf<String, Int>()
+        return names.map { name ->
+            val count = (seen[name] ?: 0) + 1
+            seen[name] = count
+            if (count == 1) name else "$name $count"
+        }
+    }
+
     // Map.putIfAbsent needs API 24; minSdk is 21.
     private fun MutableMap<String, String>.putFirst(key: String, value: String) {
         if (key !in this) put(key, value)

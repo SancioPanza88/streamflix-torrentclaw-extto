@@ -192,6 +192,7 @@
     <string name="player_settings_subtitles_title">Subtitles/closed captions</string>
     <string name="player_settings_subtitles_label">Captions</string>
     <string name="player_settings_subtitles_off">Off</string>
+    <string name="player_settings_track_forced">forced</string>
     <string name="player_settings_subtitle_offset_title">Subtitle timing</string>
     <string name="player_settings_subtitle_offset_label">Timing offset</string>
     <string name="player_settings_subtitle_offset_seconds">%+.1f s</string>

@@ -60,4 +60,14 @@ class TrackLanguageTest {
         assertArrayEquals(arrayOf("spa"), TrackLanguage.preferredAudioLanguages(null, "es-MX"))
         assertArrayEquals(emptyArray<String>(), TrackLanguage.preferredAudioLanguages(null, "en"))
     }
+
+    @Test
+    fun `names languages in the app language and numbers repeated names`() {
+        assertEquals("Inglese", TrackLanguage.displayName("en", java.util.Locale.ITALIAN))
+        assertEquals("English", TrackLanguage.displayName("en", java.util.Locale.ENGLISH))
+        assertEquals(
+            listOf("Inglese", "Inglese 2", "Italiano", "Inglese 3"),
+            TrackLanguage.numberDuplicates(listOf("Inglese", "Inglese", "Italiano", "Inglese")),
+        )
+    }
 }

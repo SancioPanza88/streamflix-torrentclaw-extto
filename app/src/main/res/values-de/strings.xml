@@ -192,6 +192,7 @@
     <string name="player_settings_subtitles_title">Untertitel / Bildbeschreibung</string>
     <string name="player_settings_subtitles_label">Untertitel</string>
     <string name="player_settings_subtitles_off">Aus</string>
+    <string name="player_settings_track_forced">erzwungen</string>
     <string name="player_settings_subtitle_offset_title">Untertitel-Synchronisation</string>
     <string name="player_settings_subtitle_offset_label">Zeitversatz</string>
     <string name="player_settings_subtitle_offset_seconds">%+.1f s</string>

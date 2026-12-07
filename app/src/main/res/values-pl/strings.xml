@@ -192,6 +192,7 @@
     <string name="player_settings_subtitles_title">Napisy</string>
     <string name="player_settings_subtitles_label">Napisy</string>
     <string name="player_settings_subtitles_off">Wylaczone</string>
+    <string name="player_settings_track_forced">wymuszone</string>
     <string name="player_settings_subtitle_offset_title">Synchronizacja napisów</string>
     <string name="player_settings_subtitle_offset_label">Przesunięcie czasowe</string>
     <string name="player_settings_subtitle_offset_seconds">%+.1f s</string>
