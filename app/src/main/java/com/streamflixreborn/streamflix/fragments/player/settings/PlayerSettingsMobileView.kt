@@ -497,7 +497,7 @@ class PlayerSettingsMobileView @JvmOverloads constructor(
                         Settings.Subtitle.Style -> context.getString(R.string.player_settings_caption_style_label)
                         Settings.Subtitle.Offset -> context.getString(R.string.player_settings_subtitle_offset_label)
                         is Settings.Subtitle.None -> context.getString(R.string.player_settings_subtitles_off)
-                        is Settings.Subtitle.TextTrackInformation -> item.label.ifEmpty { item.name }
+                        is Settings.Subtitle.TextTrackInformation -> item.name
                         Settings.Subtitle.LocalSubtitles -> context.getString(R.string.player_settings_local_subtitles_label)
                         Settings.Subtitle.OpenSubtitles -> context.getString(R.string.player_settings_open_subtitles_label)
                         Settings.Subtitle.SubDLSubtitles -> context.getString(R.string.player_settings_subdl_label)
@@ -594,7 +594,7 @@ class PlayerSettingsMobileView @JvmOverloads constructor(
                             R.string.player_settings_subtitle_offset_seconds,
                             Settings.Subtitle.Offset.selected.milliseconds / 1_000.0,
                         )
-                        is Settings.Subtitle.TextTrackInformation -> item.language ?: ""
+                        is Settings.Subtitle.TextTrackInformation -> ""
                         else -> ""
                     }
 
