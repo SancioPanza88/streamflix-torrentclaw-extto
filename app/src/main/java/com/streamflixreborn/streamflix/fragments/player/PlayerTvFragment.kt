@@ -181,7 +181,7 @@ class PlayerTvFragment : Fragment() {
                     .setSelectionFlags(0)
                     .build()
             } ?: listOf()
-        SubtitleAutoSelector.onUserAddedSubtitle(player, choice = null)
+        SubtitleAutoSelector.showAddedSubtitle(player)
         player.setMediaItem(
             MediaItem.Builder()
                 .setUri(player.currentMediaItem?.localConfiguration?.uri)
@@ -959,7 +959,9 @@ class PlayerTvFragment : Fragment() {
             }
         }
 
+        // Same conditions as the server subtitle auto-select in PlayerViewModel.
         private fun isSubtitleAutoSelectAllowed(): Boolean {
+            if (UserPreferences.currentProvider?.language == "es") return false
             val video = currentVideo ?: return true
             return !(video.useServerSubtitleSetting && UserPreferences.serverAutoSubtitlesDisabled)
         }

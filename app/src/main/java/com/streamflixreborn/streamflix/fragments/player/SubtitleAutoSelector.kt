@@ -92,11 +92,19 @@ class SubtitleAutoSelector(
         }
 
         /**
-         * Called before a subtitle added by the user (file, OpenSubtitles, SubDL) is loaded with
-         * the default flag: remembers its language and drops text overrides that would hide it.
+         * Called before a downloaded subtitle (OpenSubtitles, SubDL) is loaded with the default
+         * flag: remembers its language and shows it.
          */
         fun onUserAddedSubtitle(player: Player, choice: String?) {
             remember(player, choice)
+            showAddedSubtitle(player)
+        }
+
+        /**
+         * Called before a subtitle added by the user is loaded with the default flag: drops text
+         * overrides that would hide it. A local file alone does not change the remembered choice.
+         */
+        fun showAddedSubtitle(player: Player) {
             player.trackSelectionParameters = player.trackSelectionParameters
                 .buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
