@@ -36,8 +36,7 @@ object SubtitlePreference {
      * the user everywhere.
      */
     fun lookup(audioKey: String, stored: (String) -> String?): String? =
-        if (audioKey == UNKNOWN_AUDIO) stored(LAST_CHOICE) ?: stored(UNKNOWN_AUDIO)
-        else stored(audioKey)
+        stored(if (audioKey == UNKNOWN_AUDIO) LAST_CHOICE else audioKey)
 
     /** Suffix of a stored language choice for the CC (SDH) variant, e.g. "en+cc". */
     const val CC_SUFFIX = "+cc"

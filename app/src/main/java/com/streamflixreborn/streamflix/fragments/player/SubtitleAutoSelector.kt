@@ -31,7 +31,7 @@ class SubtitleAutoSelector(
 ) : Player.Listener, AnalyticsListener {
 
     private var appliedKey: String? = null
-    private val failedTracks = mutableSetOf<String>()
+    private val failedTracks = mutableSetOf<Format>()
 
     /** Applies the remembered choice again on the next track change (a new video is loading). */
     fun reset() {
@@ -53,9 +53,9 @@ class SubtitleAutoSelector(
 
         val candidates = textTracks(player.currentTracks)
         val failed = candidates.indexOfFirst { it.track.isSelected && it.format.sameTrackAs(format) }
-        if (failed < 0 || !failedTracks.add(candidates[failed].format.trackKey())) return
+        if (failed < 0 || !failedTracks.add(candidates[failed].format)) return
 
-        val excluded = candidates.indices.filter { candidates[it].format.trackKey() in failedTracks }.toSet()
+        val excluded = candidates.indices.filter { candidates[it].format in failedTracks }.toSet()
         val replacement = SubtitlePreference.replacementFor(candidates.map { it.track }, failed, excluded)
             ?: return
         val target = candidates[replacement]
@@ -114,8 +114,6 @@ class SubtitleAutoSelector(
     private fun Format.sameTrackAs(other: Format): Boolean =
         if (id != null && other.id != null) id == other.id || id!!.substringAfter(':') == other.id
         else label == other.label && language == other.language
-
-    private fun Format.trackKey(): String = "${id}|${label}|${language}"
 
     private fun textTracks(tracks: Tracks): List<Candidate> =
         tracks.groups
