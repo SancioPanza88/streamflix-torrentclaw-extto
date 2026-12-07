@@ -103,6 +103,13 @@ class PlayerSettingsTvView @JvmOverloads constructor(
         displaySettings(Setting.MAIN)
     }
 
+    override fun refreshDisplayedSettings() {
+        if (visibility != View.VISIBLE) return
+        val adapter = binding.rvSettings.adapter ?: return
+        @Suppress("NotifyDataSetChanged") // the item lists are rebuilt in place, sizes may change
+        adapter.notifyDataSetChanged()
+    }
+
     private fun displaySettings(setting: Setting) {
         currentSettings = setting
 
