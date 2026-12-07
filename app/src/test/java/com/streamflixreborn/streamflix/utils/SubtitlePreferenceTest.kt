@@ -87,6 +87,36 @@ class SubtitlePreferenceTest {
     }
 
     @Test
+    fun `plain and CC tracks of a language are remembered apart`() {
+        val tracks = listOf(
+            TextTrack("eng", "English", isForced = false, isSelected = false),
+            TextTrack("eng", "English [CC]", isForced = false, isSelected = false, isCc = true),
+        )
+        assertEquals("en", SubtitlePreference.choiceFor(tracks[0]))
+        assertEquals("en+cc", SubtitlePreference.choiceFor(tracks[1]))
+        assertEquals(Decision.Select(0), decide("en", tracks, audio = "en"))
+        assertEquals(Decision.Select(1), decide("en+cc", tracks, audio = "en"))
+    }
+
+    @Test
+    fun `the other variant is used when the remembered one is missing`() {
+        val ccOnly = listOf(TextTrack("eng", "English SDH", isForced = false, isSelected = false, isCc = true))
+        assertEquals(Decision.Select(0), decide("en", ccOnly, audio = "en"))
+        assertEquals(Decision.Select(FULL_EN), decide("en+cc", vixTracks()))
+    }
+
+    @Test
+    fun `CC detection`() {
+        assertTrue(SubtitlePreference.isCc(true, "English"))
+        assertTrue(SubtitlePreference.isCc(false, "English - CC"))
+        assertTrue(SubtitlePreference.isCc(false, "English [SDH]"))
+        assertTrue(SubtitlePreference.isCc(false, "English (Hearing Impaired)"))
+        assertFalse(SubtitlePreference.isCc(false, "English"))
+        assertFalse(SubtitlePreference.isCc(false, "Accented"))
+        assertFalse(SubtitlePreference.isCc(false, null))
+    }
+
+    @Test
     fun `audio key and forced detection`() {
         assertEquals("it", SubtitlePreference.audioKey("ita"))
         assertEquals(SubtitlePreference.UNKNOWN_AUDIO, SubtitlePreference.audioKey(null))

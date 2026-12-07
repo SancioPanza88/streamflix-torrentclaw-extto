@@ -123,6 +123,11 @@ class SubtitleAutoSelector(
                     format.language,
                 ),
                 isSelected = group.isTrackSelected(index),
+                isCc = SubtitlePreference.isCc(
+                    format.roleFlags and
+                        (C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND or C.ROLE_FLAG_CAPTION) != 0,
+                    format.label,
+                ),
             )
         }
 

@@ -7,6 +7,9 @@ package com.streamflixreborn.streamflix.utils
  *   Netflix documents for Forced Narrative subtitles and as Apple does with "forced only".
  * - Subtitles "on" in a language means the full track in that language, which already contains
  *   the forced lines, so it replaces the forced track (also Netflix's documented rule).
+ * - Plain and CC (SDH) tracks of a language are different choices, as in Netflix's subtitle menu
+ *   ("English" and "English [CC]"): the same variant is picked again, or the other one if it is
+ *   the only one available.
  * - The choice is keyed to the audio language being played, because whether subtitles are wanted
  *   depends on the audio (the idea behind Apple "Automatic", Plex "Shown with foreign audio" and
  *   Jellyfin "Smart"): a choice made with Italian audio is not applied to English audio.
@@ -22,11 +25,15 @@ object SubtitlePreference {
     /** Key used when the audio track has no recognisable language. */
     const val UNKNOWN_AUDIO = "und"
 
+    /** Suffix of a stored language choice for the CC (SDH) variant, e.g. "en+cc". */
+    const val CC_SUFFIX = "+cc"
+
     data class TextTrack(
         val language: String?,
         val label: String?,
         val isForced: Boolean,
         val isSelected: Boolean,
+        val isCc: Boolean = false,
     )
 
     sealed interface Decision {
@@ -49,9 +56,26 @@ object SubtitlePreference {
             label?.contains("forced", ignoreCase = true) == true ||
             language?.contains("forced", ignoreCase = true) == true
 
-    /** Value to store when the user picks [track]: its language, or [OFF] for a forced track. */
-    fun choiceFor(track: TextTrack): String? =
-        if (track.isForced) OFF else track.languageCode()
+    /**
+     * CC / SDH track: flagged as describing music and sound or as captions, or named so
+     * ("English CC", "English [SDH]", "English (Hearing Impaired)").
+     */
+    fun isCc(hasCcFlag: Boolean, label: String?): Boolean {
+        if (hasCcFlag) return true
+        val text = label?.lowercase() ?: return false
+        val words = text.split(Regex("[^\\p{L}]+"))
+        return "cc" in words || "sdh" in words ||
+            "hearing impaired" in text || "closed caption" in text
+    }
+
+    /**
+     * Value to store when the user picks [track]: its language (with [CC_SUFFIX] for a CC
+     * track), or [OFF] for a forced track.
+     */
+    fun choiceFor(track: TextTrack): String? = when {
+        track.isForced -> OFF
+        else -> track.languageCode()?.let { if (track.isCc) it + CC_SUFFIX else it }
+    }
 
     /**
      * Decides which subtitle track to show for the stored [choice].
@@ -82,8 +106,12 @@ object SubtitlePreference {
             }
         }
 
-        val inLanguage = tracks.withIndex().filter { (_, track) -> track.languageCode() == choice }
-        val best = inLanguage.firstOrNull { !it.value.isForced } ?: inLanguage.firstOrNull()
+        val wantsCc = choice.endsWith(CC_SUFFIX)
+        val language = choice.removeSuffix(CC_SUFFIX)
+        val inLanguage = tracks.withIndex().filter { (_, track) -> track.languageCode() == language }
+        val best = inLanguage.firstOrNull { !it.value.isForced && it.value.isCc == wantsCc }
+            ?: inLanguage.firstOrNull { !it.value.isForced }
+            ?: inLanguage.firstOrNull()
         return best?.let { Decision.Select(it.index) } ?: Decision.Keep
     }
 
