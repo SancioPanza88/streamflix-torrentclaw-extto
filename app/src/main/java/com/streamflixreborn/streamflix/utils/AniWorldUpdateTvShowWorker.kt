@@ -24,7 +24,7 @@ class AniWorldUpdateTvShowWorker(
 ) : CoroutineWorker(context, workerParams) {
     companion object {
         private const val PREFS_NAME = "AniWorldUpdateTvShowsPrefs"
-        private const val KEY_PROCESSED_FILE = "processed_aniworld_tvshows_json"
+        private const val KEY_PROCESSED_FILE = "processed_aniworld_tvshows_json_v2"
         private const val AFTER_BOOTUP_ANIWORLD ="after_bootup_aniworld"
     }
 
@@ -52,10 +52,14 @@ class AniWorldUpdateTvShowWorker(
                             async {
                                 semaphore.withPermit {
                                     val existing = dao.getById(show.id)
-                                    if (existing != null && existing.poster == null) {
+                                    val needsPosterUpdate = existing != null && (
+                                        existing.poster.isNullOrBlank() ||
+                                        existing.poster!!.contains("/public/img/cover/")
+                                    )
+                                    if (needsPosterUpdate && !show.poster.isNullOrBlank()) {
                                         val updated = existing.copy(
                                             poster = show.poster,
-                                            overview = show.overview
+                                            overview = show.overview ?: existing.overview
                                         )
                                         dao.update(updated)
                                         Log.d("AniWorldWorker", "Updated from JSON: ${existing.title}")
@@ -72,6 +76,7 @@ class AniWorldUpdateTvShowWorker(
                 }
 
                 val showsToUpdate = dao.getAllWithNullPoster()
+                var hasTransientErrors = false
                 val jobs = showsToUpdate.map { show ->
                     async {
                         semaphore.withPermit {
@@ -84,14 +89,24 @@ class AniWorldUpdateTvShowWorker(
                                 dao.update(updated)
                                 Log.d("AniWorldWorker", "Updated from provider: ${show.title}")
                             } catch (e: HttpException) {
-                                Log.w("AniWorldWorker", "404 for ${show.id}")
+                                if (e.code() == 404) {
+                                    Log.w("AniWorldWorker", "404 for ${show.id}")
+                                } else {
+                                    hasTransientErrors = true
+                                    Log.w("AniWorldWorker", "HTTP ${e.code()} updating ${show.id}")
+                                }
                             } catch (e: Exception) {
+                                hasTransientErrors = true
                                 Log.e("AniWorldWorker", "Error updating ${show.id}", e)
                             }
                         }
                     }
                 }
                 jobs.awaitAll()
+                if (hasTransientErrors) {
+                    AniWorldProvider.invalidateCache()
+                    return@coroutineScope Result.retry()
+                }
             }
             prefs.edit() { putBoolean(AFTER_BOOTUP_ANIWORLD, true) }
             AniWorldProvider.invalidateCache()

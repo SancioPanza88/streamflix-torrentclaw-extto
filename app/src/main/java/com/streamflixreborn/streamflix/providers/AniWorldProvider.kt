@@ -150,8 +150,8 @@ object AniWorldProvider : Provider {
     override suspend fun getTvShow(id: String): TvShow {
         val document = service.document(animePath(id))
         val local = AniWorldParser.details(document, id, baseUrl)
-        val tmdb = TmdbUtils.getTvShow(local.title, language = language) ?: return local
-        return local.copy(
+        val tmdb = TmdbUtils.getTvShow(local.title, language = language)
+        val result = if (tmdb == null) local else local.copy(
             overview = tmdb.overview ?: local.overview,
             rating = tmdb.rating ?: local.rating,
             trailer = tmdb.trailer ?: local.trailer,
@@ -164,6 +164,33 @@ object AniWorldProvider : Provider {
                 person.copy(image = tmdb.cast.find { it.name.equals(person.name, true) }?.image)
             }
         )
+        updateCachedTvShow(result)
+        return result
+    }
+
+    private fun updateCachedTvShow(tvShow: TvShow) {
+        val poster = tvShow.poster?.takeIf { it.isNotBlank() } ?: return
+        runCatching {
+            val dao = tvShowDao ?: return@runCatching
+            val existing = dao.getById(tvShow.id)
+            if (existing != null && existing.poster != poster) {
+                dao.update(
+                    existing.copy(
+                        poster = poster,
+                        overview = tvShow.overview ?: existing.overview
+                    )
+                )
+            }
+        }
+        synchronized(cacheLock) {
+            val index = seriesCache.indexOfFirst { it.id == tvShow.id }
+            if (index != -1) {
+                seriesCache[index] = seriesCache[index].copy(
+                    poster = poster,
+                    overview = tvShow.overview ?: seriesCache[index].overview
+                )
+            }
+        }
     }
 
     override suspend fun getEpisodesBySeason(seasonId: String): List<Episode> {

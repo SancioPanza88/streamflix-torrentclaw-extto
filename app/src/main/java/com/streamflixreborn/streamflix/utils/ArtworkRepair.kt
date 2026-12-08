@@ -28,6 +28,7 @@ object ArtworkRepair {
         if (url.isNullOrBlank()) return false
         return !isRemoteArtworkUrl(url) ||
                 containsFileNotFound(error) ||
+                containsHttpNotFound(error) ||
                 isAnimeOnlineNinjaArtwork(url) && containsAuthFailure(error)
     }
 
@@ -197,6 +198,15 @@ object ArtworkRepair {
         if (generateSequence(error.cause) { it.cause }.any { it is FileNotFoundException }) return true
         return error.rootCauses.any { root -> 
             root is FileNotFoundException || generateSequence(root.cause) { it.cause }.any { it is FileNotFoundException }
+        }
+    }
+
+    private fun containsHttpNotFound(error: GlideException?): Boolean {
+        if (error == null) return false
+        if (generateSequence(error.cause) { it.cause }.any { (it as? HttpException)?.statusCode == 404 }) return true
+        return error.rootCauses.any { root ->
+            (root as? HttpException)?.statusCode == 404 ||
+                generateSequence(root.cause) { it.cause }.any { (it as? HttpException)?.statusCode == 404 }
         }
     }
 
