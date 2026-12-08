@@ -192,6 +192,7 @@
     <string name="player_settings_subtitles_title">Sous-titres</string>
     <string name="player_settings_subtitles_label">Sous-titres</string>
     <string name="player_settings_subtitles_off">Désactivé</string>
+    <string name="player_settings_track_forced">forcés</string>
     <string name="player_settings_subtitle_offset_title">Synchronisation des sous-titres</string>
     <string name="player_settings_subtitle_offset_label">Décalage temporel</string>
     <string name="player_settings_subtitle_offset_seconds">%+.1f s</string>

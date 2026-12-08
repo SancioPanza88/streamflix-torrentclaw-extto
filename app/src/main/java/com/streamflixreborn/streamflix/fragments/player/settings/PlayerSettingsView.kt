@@ -5,7 +5,9 @@ import android.content.res.Resources
 import android.graphics.Color
 import android.util.AttributeSet
 import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.core.os.ConfigurationCompat
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -14,11 +16,14 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.DefaultTrackNameProvider
 import androidx.media3.ui.SubtitleView
 import com.streamflixreborn.streamflix.R
+import com.streamflixreborn.streamflix.fragments.player.SubtitleAutoSelector
 import com.streamflixreborn.streamflix.models.Video
 import com.streamflixreborn.streamflix.utils.OpenSubtitles
 import com.streamflixreborn.streamflix.utils.mediaServers
 import com.streamflixreborn.streamflix.utils.SubDL
 import com.streamflixreborn.streamflix.utils.SubtitleOffset
+import com.streamflixreborn.streamflix.utils.SubtitlePreference
+import com.streamflixreborn.streamflix.utils.TrackLanguage
 import com.streamflixreborn.streamflix.utils.UserPreferences
 import com.streamflixreborn.streamflix.utils.dp
 import com.streamflixreborn.streamflix.utils.findClosest
@@ -156,8 +161,23 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
             val player = player ?: return
             if (audio !is Settings.Audio.AudioTrackInformation) return
 
+            val language = TrackLanguage.codeOf(audio.language)
+            if (language != null) {
+                UserPreferences.audioLanguage = language
+            }
+
             player.trackSelectionParameters = player.trackSelectionParameters
                 .buildUpon()
+                .apply {
+                    if (language != null) {
+                        setPreferredAudioLanguages(
+                            *TrackLanguage.preferredAudioLanguages(
+                                language,
+                                UserPreferences.currentProvider?.language,
+                            )
+                        )
+                    }
+                }
                 .setOverrideForType(
                     TrackSelectionOverride(
                         audio.trackGroup.mediaTrackGroup,
@@ -175,6 +195,7 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
             when (subtitle) {
                 is Settings.Subtitle.None -> {
                     UserPreferences.subtitleName = null
+                    SubtitleAutoSelector.remember(player, SubtitlePreference.OFF)
 
                     if (UserPreferences.rememberForcedOffTvShow) {
                         UserPreferences.forcedDisabledTvShowId = (videoType as? Video.Type.Episode)?.tvShow?.id
@@ -189,6 +210,12 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
 
                 is Settings.Subtitle.TextTrackInformation -> {
                     UserPreferences.subtitleName = (subtitle.language ?: subtitle.label).substringBefore(" ")
+                    SubtitleAutoSelector.remember(
+                        player,
+                        SubtitlePreference.choiceFor(
+                            SubtitleAutoSelector.textTrack(subtitle.trackGroup, subtitle.trackIndex)
+                        ),
+                    )
                     UserPreferences.forcedDisabledTvShowId = null
 
                     player.trackSelectionParameters = player.trackSelectionParameters
@@ -670,7 +697,7 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
                                     .filter { it.format.selectionFlags and C.SELECTION_FLAG_FORCED == 0 }
                                     .map { (trackIndex, trackFormat) ->
                                         val trackName = DefaultTrackNameProvider(resources)
-                                            .getTrackName(trackFormat)
+                                            .getTrackName(trackFormat.withLanguageFromLabel())
                                         
                                         val finalName = when {
                                             trackName.isBlank() || trackName.lowercase() == "und" || trackName.lowercase() == "unknown" -> {
@@ -681,6 +708,7 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
 
                                         AudioTrackInformation(
                                             name = finalName,
+                                            language = trackFormat.language,
 
                                             trackGroup = trackGroup,
                                             trackIndex = trackIndex,
@@ -696,6 +724,7 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
 
             class AudioTrackInformation(
                 val name: String,
+                val language: String?,
 
                 val trackGroup: Tracks.Group,
                 val trackIndex: Int,
@@ -724,25 +753,29 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
                     list.add(Style)
                     list.add(Offset)
                     list.add(None)
+                    val tracks = player.currentTracks.groups
+                        .filter { it.type == C.TRACK_TYPE_TEXT }
+                        .flatMap { trackGroup ->
+                            trackGroup.supportedTrackFormats
+                                .filter { it.format.selectionFlags and C.SELECTION_FLAG_FORCED == 0 }
+                                .map { (trackIndex, _) ->
+                                    Triple(trackGroup, trackIndex, subtitleName(trackGroup, trackIndex, resources))
+                                }
+                        }
+                        .sortedBy { it.third }
+                    val names = TrackLanguage.numberDuplicates(tracks.map { it.third })
                     list.addAll(
-                        player.currentTracks.groups
-                            .filter { it.type == C.TRACK_TYPE_TEXT }
-                            .flatMap { trackGroup ->
-                                trackGroup.supportedTrackFormats
-                                    .filter { it.format.selectionFlags and C.SELECTION_FLAG_FORCED == 0 }
-                                    .map { (trackIndex, trackFormat) ->
-                                        TextTrackInformation(
-                                            name = DefaultTrackNameProvider(resources)
-                                                .getTrackName(trackFormat),
-                                            label = trackFormat.label ?: "",
-                                            language = trackFormat.language?.replaceFirstChar { it.titlecase() },
+                        tracks.mapIndexed { i, (trackGroup, trackIndex, _) ->
+                            val trackFormat = trackGroup.getTrackFormat(trackIndex)
+                            TextTrackInformation(
+                                name = names[i],
+                                label = trackFormat.label ?: "",
+                                language = trackFormat.language?.replaceFirstChar { it.titlecase() },
 
-                                            trackGroup = trackGroup,
-                                            trackIndex = trackIndex,
-                                        )
-                                    }
-                            }
-                            .sortedBy { it.language ?: it.label }
+                                trackGroup = trackGroup,
+                                trackIndex = trackIndex,
+                            )
+                        }
                     )
                     list.add(LocalSubtitles)
                     list.add(OpenSubtitles)
@@ -1289,4 +1322,24 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
             }
         }
     }
+}
+
+/** Format with the language read from its label ("eng", "Inglese"), so the name is localised. */
+private fun Format.withLanguageFromLabel(): Format {
+    val code = TrackLanguage.codeOf(language) ?: TrackLanguage.codeOf(label) ?: return this
+    return buildUpon().setLanguage(code).setLabel(null).setLabels(emptyList()).build()
+}
+
+/** "Inglese", "Inglese (CC)", "Italiano (forzati)": the track language in the app language. */
+private fun subtitleName(trackGroup: Tracks.Group, trackIndex: Int, resources: Resources): String {
+    val format = trackGroup.getTrackFormat(trackIndex)
+    val code = TrackLanguage.codeOf(format.language) ?: TrackLanguage.codeOf(format.label)
+        ?: return DefaultTrackNameProvider(resources).getTrackName(format)
+    val track = SubtitleAutoSelector.textTrack(trackGroup, trackIndex)
+    val tags = listOfNotNull(
+        "CC".takeIf { track.isCc },
+        resources.getString(R.string.player_settings_track_forced).takeIf { track.isForced },
+    )
+    val name = TrackLanguage.displayName(code, ConfigurationCompat.getLocales(resources.configuration)[0]!!)
+    return if (tags.isEmpty()) name else "$name (${tags.joinToString()})"
 }

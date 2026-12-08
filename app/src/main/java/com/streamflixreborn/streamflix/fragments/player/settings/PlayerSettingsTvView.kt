@@ -542,7 +542,7 @@ class PlayerSettingsTvView @JvmOverloads constructor(
                         Settings.Subtitle.Style -> context.getString(R.string.player_settings_caption_style_label)
                         Settings.Subtitle.Offset -> context.getString(R.string.player_settings_subtitle_offset_label)
                         is Settings.Subtitle.None -> context.getString(R.string.player_settings_subtitles_off)
-                        is Settings.Subtitle.TextTrackInformation -> item.label.ifEmpty { item.name }
+                        is Settings.Subtitle.TextTrackInformation -> item.name
                         Settings.Subtitle.LocalSubtitles -> context.getString(R.string.player_settings_local_subtitles_label)
                         Settings.Subtitle.OpenSubtitles -> context.getString(R.string.player_settings_open_subtitles_label)
                         Settings.Subtitle.SubDLSubtitles -> context.getString(R.string.player_settings_subdl_label)
@@ -617,7 +617,7 @@ class PlayerSettingsTvView @JvmOverloads constructor(
                         }
                         Settings.Audio -> Settings.Audio.selected?.name
                         Settings.Subtitle -> when (val selected = Settings.Subtitle.selected) {
-                            is Settings.Subtitle.TextTrackInformation -> selected.label
+                            is Settings.Subtitle.TextTrackInformation -> selected.name
                             else -> context.getString(R.string.player_settings_subtitles_off)
                         }
                         Settings.Speed -> context.getString(Settings.Speed.selected.stringId)
@@ -633,7 +633,7 @@ class PlayerSettingsTvView @JvmOverloads constructor(
                             R.string.player_settings_subtitle_offset_seconds,
                             Settings.Subtitle.Offset.selected.milliseconds / 1_000.0,
                         )
-                        is Settings.Subtitle.TextTrackInformation -> item.language ?: ""
+                        is Settings.Subtitle.TextTrackInformation -> ""
                         else -> ""
                     }
 

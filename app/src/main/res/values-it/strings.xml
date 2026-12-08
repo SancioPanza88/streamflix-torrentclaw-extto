@@ -192,6 +192,7 @@
     <string name="player_settings_subtitles_title">Sottotitoli/Sottotitoli per non udenti</string>
     <string name="player_settings_subtitles_label">Sottotitoli</string>
     <string name="player_settings_subtitles_off">Off</string>
+    <string name="player_settings_track_forced">forzati</string>
     <string name="player_settings_subtitle_offset_title">Sincronizzazione sottotitoli</string>
     <string name="player_settings_subtitle_offset_label">Offset temporale</string>
     <string name="player_settings_subtitle_offset_seconds">%+.1f s</string>
