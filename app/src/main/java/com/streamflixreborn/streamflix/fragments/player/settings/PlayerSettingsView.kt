@@ -42,6 +42,12 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : ConstraintLayout(context, attrs, defStyleAttr) {
 
+    /**
+     * Called when the tracks change: a selection is applied a moment after it is picked, so the
+     * open page must be redrawn or it keeps showing the previous one (e.g. subtitles "Off").
+     */
+    protected open fun refreshDisplayedSettings() {}
+
     var videoType: Video.Type? = null
     var player: ExoPlayer? = null
         set(value) {
@@ -67,6 +73,7 @@ abstract class PlayerSettingsView @JvmOverloads constructor(
                         Settings.Quality.init(value, resources)
                         Settings.Audio.init(value, resources)
                         Settings.Subtitle.init(value, resources)
+                        refreshDisplayedSettings()
                     }
                     if (events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)) {
                         Settings.Speed.refresh(value)

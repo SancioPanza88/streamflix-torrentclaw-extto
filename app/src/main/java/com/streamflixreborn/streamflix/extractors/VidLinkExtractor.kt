@@ -273,9 +273,11 @@ class VidLinkExtractor : Extractor() {
         if (captionsArr != null) {
             for (i in 0 until captionsArr.length()) {
                 val cap  = captionsArr.getJSONObject(i)
-                val id   = cap.optString("id")
+                // "id" is a numeric caption id; the subtitle file is in "url".
+                val file = cap.optString("url").ifEmpty { cap.optString("id") }
+                if (!file.startsWith("http")) continue
                 val lang = cap.optString("language")
-                subtitles.add(Video.Subtitle(lang, id))
+                subtitles.add(Video.Subtitle(lang, file))
             }
         }
 

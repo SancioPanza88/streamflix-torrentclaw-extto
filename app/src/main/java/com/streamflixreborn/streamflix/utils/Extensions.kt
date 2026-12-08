@@ -298,10 +298,12 @@ inline fun <T1, T2, T3, T4, T5, T6, R> combine(
 }
 
 fun String.toSubtitleMimeType(): String {
+    // Signed URLs end with a query ("subs.vtt?k=..."): only the path tells the format.
+    val path = substringBefore('#').substringBefore('?')
     return when {
-        endsWith("vtt", true) -> MimeTypes.TEXT_VTT
-        endsWith("srt", true) -> MimeTypes.APPLICATION_SUBRIP
-        endsWith("xml", true) || endsWith("ttml", true) -> MimeTypes.APPLICATION_TTML
+        path.endsWith("vtt", true) -> MimeTypes.TEXT_VTT
+        path.endsWith("srt", true) -> MimeTypes.APPLICATION_SUBRIP
+        path.endsWith("xml", true) || path.endsWith("ttml", true) -> MimeTypes.APPLICATION_TTML
         else -> MimeTypes.APPLICATION_SUBRIP
     }
 }
