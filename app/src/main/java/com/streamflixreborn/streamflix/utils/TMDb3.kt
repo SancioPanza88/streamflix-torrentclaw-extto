@@ -8,6 +8,8 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.annotations.SerializedName
 import com.streamflixreborn.streamflix.BuildConfig
+import com.streamflixreborn.streamflix.R
+import com.streamflixreborn.streamflix.StreamFlixApp
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -15,6 +17,7 @@ import retrofit2.http.GET
 import retrofit2.http.Path
 import retrofit2.http.Query
 import retrofit2.http.QueryMap
+import java.io.IOException
 import java.lang.reflect.Type
 import java.util.Calendar
 
@@ -957,7 +960,17 @@ object TMDb3 {
                                 .build()
                         )
 
-                    chain.proceed(requestBuilder.build())
+                    val response = chain.proceed(requestBuilder.build())
+                    if (response.code == 401) {
+                        response.close()
+                        val hasCustomKey = UserPreferences.tmdbApiKey.isNotEmpty()
+                        val message = StreamFlixApp.instance.getString(
+                            if (hasCustomKey) R.string.tmdb_invalid_custom_api_key_error
+                            else R.string.tmdb_unauthorized_error
+                        )
+                        throw IOException(message)
+                    }
+                    response
                 }.build()
 
                 val retrofit = Retrofit.Builder()

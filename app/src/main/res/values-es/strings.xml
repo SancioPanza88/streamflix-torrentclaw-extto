@@ -585,6 +585,8 @@
     <string name="settings_tmdb_api_key_summary">Déjalo vacío para usar la clave API predeterminada proporcionada con la aplicación</string>
     <string name="settings_tmdb_api_key_success">Clave API actualizada correctamente</string>
     <string name="settings_tmdb_api_key_reset">Usar clave API de TMDB predeterminada</string>
+    <string name="tmdb_invalid_custom_api_key_error">Clave API TMDb inválida (401). Revisa o borra en Ajustes.</string>
+    <string name="tmdb_unauthorized_error">Error de autenticación TMDb (HTTP 401).</string>
 
     <string name="settings_category_subdl">Ajustes de SubDL</string>
     <string name="settings_subdl_api_key">Clave API de SubDL</string>

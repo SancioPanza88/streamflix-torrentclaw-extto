@@ -54,7 +54,7 @@ class EmbedbanditExtractor : Extractor() {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
 
         // AES-256-GCM key for the /_m state endpoint (base64url, no padding)
-        private const val STATE_KEY_B64 = "7yHaxDR-TgnAF0S2oOEqCZITMvBFtZ5toWHH4Wv-u5I"
+        private const val STATE_KEY_B64 = "BnVIXCcM5AIOQmrOy_FaI_2zruJRIQ1Lxd4sv4Jfwlc"
 
         // AAD strings
         private val STATE_AAD = "lumen-state-v1".toByteArray(Charsets.UTF_8)

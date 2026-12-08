@@ -218,14 +218,12 @@ object ProfileManager {
         Log.i(TAG, "Migrated $migratedCount legacy profile colors")
     }
 
-    suspend fun switchToProfile(profileId: String, preserveProvider: Boolean = true) {
+    suspend fun switchToProfile(profileId: String) {
         val profile = profileDao?.getProfileById(profileId)
         if (profile == null) {
             Log.e(TAG, "Cannot switch to non-existent profile: $profileId")
             return
         }
-
-        val currentProviderName = if (preserveProvider) UserPreferences.getCurrentProviderName() else null
 
         AppDatabase.resetInstance()
         UserDataCache.clearAll(appContext)
@@ -236,12 +234,9 @@ object ProfileManager {
         applyActiveProfilePrefs()
         DnsResolver.setDnsUrl(UserPreferences.dohProviderUrl)
 
-        if (preserveProvider && currentProviderName != UserPreferences.getCurrentProviderName()) {
-            UserPreferences.setCurrentProviderName(currentProviderName)
-        }
-        // A profile switch changes the database and cached user data even
-        // when the selected provider remains the same. Refresh all active
-        // provider screens, especially Home, in that case as well.
+        // Each profile keeps its own saved provider; always notify listeners
+        // because switching profiles replaces the database and cached user data
+        // even if both profiles happen to use the same provider.
         ProviderChangeNotifier.notifyProviderChanged()
         CloudSyncManager.onProfileChanged(appContext, profileId)
         Log.i(TAG, "Switched to profile: ${profile.name} (${profile.id})")

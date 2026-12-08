@@ -585,6 +585,8 @@
     <string name="settings_tmdb_api_key_summary">Leave empty to use the default API key provided with the app</string>
     <string name="settings_tmdb_api_key_success">API Key updated successfully</string>
     <string name="settings_tmdb_api_key_reset">Using default TMDb API Key</string>
+    <string name="tmdb_invalid_custom_api_key_error">Invalid TMDb API key (401). Check or clear it in Settings.</string>
+    <string name="tmdb_unauthorized_error">TMDb authentication failed (HTTP 401).</string>
 
     <string name="settings_category_subdl">SubDL Settings</string>
     <string name="settings_subdl_api_key">SubDL API Key</string>

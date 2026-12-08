@@ -112,7 +112,7 @@ class ProfilesMobileFragment : Fragment() {
         isSwitchingProfile = true
         viewLifecycleOwner.lifecycleScope.launch {
             try {
-                ProfileManager.switchToProfile(profile.id, preserveProvider = !cameFromProviders)
+                ProfileManager.switchToProfile(profile.id)
                 if (!isAdded) return@launch
                 val newLang = AppLanguageManager.getProfileLanguage(requireContext(), profile.id)
                 val newTheme = UserPreferences.selectedTheme

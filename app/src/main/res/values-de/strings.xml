@@ -585,6 +585,8 @@
     <string name="settings_tmdb_api_key_summary">Leer lassen für Standard-API-Key</string>
     <string name="settings_tmdb_api_key_success">API-Key erfolgreich aktualisiert</string>
     <string name="settings_tmdb_api_key_reset">Standard-API-Key wird verwendet</string>
+    <string name="tmdb_invalid_custom_api_key_error">TMDb-API-Key ungültig (401). In Einstellungen prüfen/leeren.</string>
+    <string name="tmdb_unauthorized_error">TMDb-Authentifizierung fehlgeschlagen (HTTP 401).</string>
 
     <string name="settings_category_subdl">SubDL-Einstellungen</string>
     <string name="settings_subdl_api_key">SubDL API-Key</string>

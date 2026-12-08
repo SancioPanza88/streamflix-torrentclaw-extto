@@ -276,17 +276,19 @@ class MainTvActivity : FragmentActivity() {
     }
 
     /**
-     * Recreate Home after a profile switch. Profile switching replaces the
-     * Room database, so an existing HomeViewModel may still be collecting
-     * flows from the closed database instance.
+     * Recreate Home (or open Providers if the profile has no provider yet)
+     * after a profile switch. Profile switching replaces the Room database,
+     * so an existing HomeViewModel may still be collecting flows from the
+     * closed database instance.
      */
     fun recreateProviderHome() {
         val navHost =
             supportFragmentManager.findFragmentById(R.id.nav_main_fragment) as? NavHostFragment
         val navController = navHost?.navController ?: return
 
+        val destination = if (UserPreferences.currentProvider != null) R.id.home else R.id.providers
         navController.navigate(
-            R.id.home,
+            destination,
             null,
             navOptions {
                 launchSingleTop = true

@@ -587,6 +587,8 @@
     <string name="settings_tmdb_api_key_summary">Pozostaw puste, aby używać domyślnego klucza API dołączonego do aplikacji</string>
     <string name="settings_tmdb_api_key_success">Klucz API został pomyślnie zaktualizowany</string>
     <string name="settings_tmdb_api_key_reset">Używany jest domyślny klucz API TMDb</string>
+    <string name="tmdb_invalid_custom_api_key_error">Błędny klucz TMDb (401). Sprawdź lub usuń w Ustawieniach.</string>
+    <string name="tmdb_unauthorized_error">Uwierzytelnianie TMDb nie powiodło się (HTTP 401).</string>
 
     <string name="settings_category_subdl">Ustawienia SubDL</string>
     <string name="settings_subdl_api_key">Klucz API SubDL</string>
