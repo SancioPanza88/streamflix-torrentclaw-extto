@@ -580,6 +580,39 @@ object TorrentClawProvider : Provider {
                 )
             )
         }
+
+        // Fallback: magnet presenti solo nel payload HTML (JSON RSC di Next.js)
+        if (servers.isEmpty()) {
+            val allMagnets = Regex("""magnet:\?[^"'<>\s]+""").findAll(html)
+                .map { it.value.replace("&amp;", "&") }
+                .distinct()
+            for (magnet in allMagnets) {
+                if (episode != null) {
+                    val dn = runCatching {
+                        java.net.URLDecoder.decode(
+                            magnet.substringAfter("dn=", "").substringBefore("&"), "UTF-8"
+                        )
+                    }.getOrDefault("")
+                    val m = Regex("""(?i)\bS(\d{1,2})E(\d{1,3})\b""").find(dn)
+                    if (m != null) {
+                        val epSeason = m.groupValues[1].toIntOrNull()
+                        val epNumber = m.groupValues[2].toIntOrNull()
+                        if (epNumber != episode || (season != null && epSeason != season)) continue
+                    }
+                }
+                val dnLabel = runCatching {
+                    java.net.URLDecoder.decode(magnet.substringAfter("dn=", "").substringBefore("&"), "UTF-8")
+                }.getOrDefault("").take(90)
+                servers.add(
+                    Video.Server(
+                        id = "tchint:${hint.orEmpty()}:$magnet",
+                        name = "TorrentClaw • ${dnLabel.ifBlank { "Magnet" }}",
+                        src = magnet,
+                    )
+                )
+                if (servers.size >= 25) break
+            }
+        }
         return servers.take(25)
     }
 

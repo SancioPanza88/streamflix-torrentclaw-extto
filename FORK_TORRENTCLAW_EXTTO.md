@@ -60,9 +60,13 @@ run sono anche in `Desktop\streamflix-torrentclaw-extto\apk\`.
 
 - Streaming P2P: dipende dai seeder del singolo torrent; i pack di stagione
   selezionano il file via hint episodio (`SxxExx` nel nome) o il file più grande.
-- EXT.to: HTML non ispezionabile da questa macchina (Cloudflare challenge);
-  il parsing è generico — se il template reale differisce, vanno ritoccati
-  selettori/URL in `ExtToProvider`.
+- EXT.to: struttura **verificata con scraping reale** del sito (stealth +
+  solve Cloudflare): catalogo `/{slug}-m{id}/` e `/{slug}-s{id}/`, ricerca
+  `/browse/?q=`, righe `a.torrent-title-link`, magnet via AJAX firmato
+  (`getSearchMagnet.php`/`getTorrentMagnet.php`, HMAC-SHA256 con token
+  pagina) — endpoint provato live con click reale (200, magnet valido).
+  In-app il bypass Cloudflare resta quello degli altri provider
+  (WebView + riuso cookie `cf_clearance`).
 - L'in-app updater upstream punta a git.gay: versi > 1.7.260 upstream
   sostituirebbero questa build.
 - Solo uso personale/educativo (vedi disclaimer upstream nel `README.md`).
