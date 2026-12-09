@@ -1,0 +1,27 @@
+Vendored sources (StreamFlix fork)
+====================================
+
+The Java sources under com/github/se_bastiaan/torrentstream and
+com/github/se_bastiaan/torrentstreamserver in this directory are vendored
+verbatim (except the two patches listed below) from:
+
+  - https://github.com/rajaiitp/TorrentStream-Android (branch popcorn-16kb)
+    fork of https://github.com/se-bastiaan/TorrentStream-Android
+    Copyright (C) 2015-2022 Sebastien (github.com/se-bastiaan)
+    Licensed under the Apache License, Version 2.0.
+
+  - https://github.com/rajaiitp/TorrentStreamServer-Android (branch popcorn-16kb)
+    Copyright (C) 2015-2018 Sebastien (github.com/se-bastiaan)
+    Licensed under the Apache License, Version 2.0 (library code).
+    The bundled nanohttpd sources are Copyright (c) 2012-2017 Paul S. Hawke,
+    licensed under the Simplified BSD License (see NanoHTTPD.java header).
+
+Native torrent engine: org.libtorrent4j:libtorrent4j[-android-*]:2.1.0-39
+from Maven Central (libtorrent / Rasterbar, BSD-3-Clause).
+
+LOCAL PATCHES vs upstream:
+  1. Torrent.java#getFileIndexByName: normalized "contains" fallback so an
+     episode hint like "S01E02" matches file names such as
+     "Show.S01E02.1080p.mkv" (upstream only supported endsWith).
+  2. TorrentStreamWebServer: serve additional container extensions
+     (webm/m4v/ts/m2ts/mpg/mpeg/wmv as MP4 mime) instead of 403.

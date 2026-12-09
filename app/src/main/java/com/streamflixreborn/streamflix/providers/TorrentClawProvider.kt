@@ -12,7 +12,7 @@ import com.streamflixreborn.streamflix.models.Season
 import com.streamflixreborn.streamflix.models.Show
 import com.streamflixreborn.streamflix.models.TvShow
 import com.streamflixreborn.streamflix.models.Video
-import com.streamflixreborn.streamflix.utils.DebridResolver
+import com.streamflixreborn.streamflix.utils.TorrentStreamResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -39,9 +39,9 @@ import java.util.concurrent.TimeUnit
  * facendo scrape della pagina web del contenuto (contentUrl), che in SSR
  * contiene i link magnet anche per i visitatori anonimi.
  *
- * La riproduzione dei magnet richiede una chiave debrid (TorBox/Real-Debrid):
- * vedi DebridResolver. Senza chiave debrid browsing e liste server funzionano,
- * la riproduzione mostra un errore esplicativo nel player.
+ * La riproduzione dei magnet avviene SENZA chiavi tramite streaming torrent
+ * in-app (TorrentStreamResolver: motore libtorrent + server HTTP locale per
+ * ExoPlayer). Le chiavi debrid restano solo un fallback opzionale.
  */
 object TorrentClawProvider : Provider {
 
@@ -584,5 +584,5 @@ object TorrentClawProvider : Provider {
     }
 
     override suspend fun getVideo(server: Video.Server): Video =
-        DebridResolver.resolveServer(server)
+        TorrentStreamResolver.resolveServer(server)
 }

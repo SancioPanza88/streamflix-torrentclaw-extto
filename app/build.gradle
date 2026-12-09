@@ -31,8 +31,8 @@ android {
         applicationId "com.streamflixreborn.streamflix"
         minSdk 21
         targetSdk 35
-        versionCode 188
-        versionName "1.7.259"
+        versionCode 189
+        versionName "1.7.260"
 
         buildConfigField "String", "APP_LAYOUT", "\"${properties.getProperty("APP_LAYOUT")}\""
         buildConfigField "String", "TMDB_API_KEY", "\"${properties.getProperty("TMDB_API_KEY")}\""
@@ -144,6 +144,13 @@ dependencies {
     implementation "androidx.room:room-ktx:2.7.0-rc01"
     implementation 'com.google.android.material:material:1.12.0'
     ksp 'androidx.room:room-compiler:2.7.0-rc01'
+
+    // Streaming torrent in-app senza chiavi (TorrentStream vendored, vedi NOTICE.TORRENTSTREAM.txt)
+    implementation 'org.libtorrent4j:libtorrent4j:2.1.0-39'
+    implementation('org.libtorrent4j:libtorrent4j-android-arm:2.1.0-39') { transitive = false }
+    implementation('org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39') { transitive = false }
+    implementation('org.libtorrent4j:libtorrent4j-android-x86:2.1.0-39') { transitive = false }
+    implementation('org.libtorrent4j:libtorrent4j-android-x86_64:2.1.0-39') { transitive = false }
 
     implementation("org.mozilla:rhino:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")

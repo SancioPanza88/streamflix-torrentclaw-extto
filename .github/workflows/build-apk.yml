@@ -66,7 +66,7 @@ jobs:
             echo "::warning::TORRENTCLAW_API_KEY non impostata: i magnet TorrentClaw verranno presi dalle pagine web (fallback anonimo)."
           fi
           if [ -z "$TORBOX_API_KEY" ] && [ -z "$REALDEBRID_API_KEY" ]; then
-            echo "::warning::Nessuna chiave debrid (TORBOX_API_KEY/REALDEBRID_API_KEY): browsing ok, riproduzione torrent disabilitata finche' non le imposti nei secrets."
+            echo "Nessuna chiave debrid: OK, la riproduzione usa lo streaming torrent in-app (nessuna chiave richiesta)."
           fi
 
       - name: Build release (unsigned, nessun keystore nei secrets)

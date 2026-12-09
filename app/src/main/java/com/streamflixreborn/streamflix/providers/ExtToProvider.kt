@@ -15,7 +15,7 @@ import com.streamflixreborn.streamflix.models.Season
 import com.streamflixreborn.streamflix.models.Show
 import com.streamflixreborn.streamflix.models.TvShow
 import com.streamflixreborn.streamflix.models.Video
-import com.streamflixreborn.streamflix.utils.DebridResolver
+import com.streamflixreborn.streamflix.utils.TorrentStreamResolver
 import com.streamflixreborn.streamflix.utils.DnsResolver
 import com.streamflixreborn.streamflix.utils.NetworkClient
 import com.streamflixreborn.streamflix.utils.TmdbUtils
@@ -45,8 +45,8 @@ import java.util.Calendar
  * selettori CSS fragili legati a una sola versione del template, ma estrazione
  * generica degli anchor "dettaglio torrent" + regex per magnet/qualità/episodi.
  *
- * Come TorrentClaw, ext.to distribuisce magnet: la riproduzione richiede una
- * chiave debrid (TorBox/Real-Debrid), vedi DebridResolver.
+ * Come TorrentClaw, ext.to distribuisce magnet: la riproduzione avviene
+ * senza chiavi tramite streaming torrent in-app (TorrentStreamResolver).
  */
 object ExtToProvider : Provider {
 
@@ -55,8 +55,10 @@ object ExtToProvider : Provider {
     override val logo: String = "https://ext.to/favicon.ico"
     override val language: String = "it"
 
+    // Stesso UA mobile di NetworkClient/WebView: la cf_clearance di Cloudflare
+    // è legata a IP+UA, così il cookie ottenuto in WebView resta valido per OkHttp.
     private const val USER_AGENT =
-        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        "User-Agent: Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36"
     private const val TAG = "ExtToProvider"
 
     private var webViewResolver: WebViewResolver? = null
@@ -101,7 +103,19 @@ object ExtToProvider : Provider {
             html.contains("cf-browser-verification", ignoreCase = true) ||
             html.contains("Checking your browser", ignoreCase = true)
 
+    private fun hasClearanceCookie(): Boolean =
+        runCatching {
+            CookieManager.getInstance().getCookie(baseUrl)?.contains("cf_clearance") == true
+        }.getOrDefault(false)
+
     private suspend fun getDocument(url: String): Document {
+        // ext.to è sempre dietro managed challenge Cloudflare: senza clearance
+        // andiamo dritti in WebView (come gli altri provider al primo accesso)
+        // invece di bruciare una 403 con OkHttp. Con clearance presente, OkHttp
+        // la riusa via NetworkClient.cookieJar (bridge verso CookieManager).
+        if (!hasClearanceCookie()) {
+            return fetchViaWebView(url)
+        }
         try {
             val doc = service.getPage(url)
             if (requiresClearance(doc.outerHtml())) throw CloudflareChallengeException(url)
@@ -127,8 +141,13 @@ object ExtToProvider : Provider {
             getResolver().getResult(
                 url = url,
                 headers = mapOf("User-Agent" to NetworkClient.USER_AGENT),
-                completion = { _, htmlText, _ ->
-                    !requiresClearance(htmlText) && htmlText.length > 500
+                completion = { _, htmlText, cookies ->
+                    // Successo: challenge sparita E (clearance ottenuta oppure
+                    // contenuti torrent/magnet già presenti nella pagina).
+                    !requiresClearance(htmlText) && htmlText.length > 500 &&
+                        (cookies.contains("cf_clearance") ||
+                            htmlText.contains("/torrent", ignoreCase = true) ||
+                            htmlText.contains("magnet:", ignoreCase = true))
                 },
             )
         }
@@ -487,5 +506,5 @@ object ExtToProvider : Provider {
     }
 
     override suspend fun getVideo(server: Video.Server): Video =
-        DebridResolver.resolveServer(server)
+        TorrentStreamResolver.resolveServer(server)
 }
