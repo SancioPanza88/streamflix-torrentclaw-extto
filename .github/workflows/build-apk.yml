@@ -1,0 +1,88 @@
+name: Build APK (TorrentClaw + EXT.to fork)
+
+# Build semplice per ottenere l'APK come artifact scaricabile dalle Actions.
+# Il workflow originale (release.yml, solo su tag v*) resta invariato.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: temurin
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;34.0.0'
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Scrittura local.properties (secrets opzionali)
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUBDL_API_KEY: ${{ secrets.SUBDL_API_KEY }}
+          RABBITSTREAM_SOURCE_API: ${{ secrets.RABBITSTREAM_SOURCE_API }}
+          TORRENTCLAW_API_KEY: ${{ secrets.TORRENTCLAW_API_KEY }}
+          TORBOX_API_KEY: ${{ secrets.TORBOX_API_KEY }}
+          REALDEBRID_API_KEY: ${{ secrets.REALDEBRID_API_KEY }}
+        run: |
+          cat > local.properties <<EOF
+          APP_LAYOUT=
+          TMDB_API_KEY=$TMDB_API_KEY
+          SUBDL_API_KEY=$SUBDL_API_KEY
+          RABBITSTREAM_SOURCE_API=$RABBITSTREAM_SOURCE_API
+          TORRENTCLAW_API_KEY=$TORRENTCLAW_API_KEY
+          TORBOX_API_KEY=$TORBOX_API_KEY
+          REALDEBRID_API_KEY=$REALDEBRID_API_KEY
+          EOF
+          if [ -z "$TORRENTCLAW_API_KEY" ]; then
+            echo "::warning::TORRENTCLAW_API_KEY non impostata: i magnet TorrentClaw verranno presi dalle pagine web (fallback anonimo)."
+          fi
+          if [ -z "$TORBOX_API_KEY" ] && [ -z "$REALDEBRID_API_KEY" ]; then
+            echo "::warning::Nessuna chiave debrid (TORBOX_API_KEY/REALDEBRID_API_KEY): browsing ok, riproduzione torrent disabilitata finche' non le imposti nei secrets."
+          fi
+
+      - name: Build release (unsigned, nessun keystore nei secrets)
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --stacktrace
+
+      - name: Build debug (installabile, firmata con chiave debug)
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK come artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: streamflix-torrentclaw-extto-apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

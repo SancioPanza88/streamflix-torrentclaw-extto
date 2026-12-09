@@ -31,13 +31,16 @@ android {
         applicationId "com.streamflixreborn.streamflix"
         minSdk 21
         targetSdk 35
-        versionCode 187
-        versionName "1.7.258"
+        versionCode 188
+        versionName "1.7.259"
 
         buildConfigField "String", "APP_LAYOUT", "\"${properties.getProperty("APP_LAYOUT")}\""
         buildConfigField "String", "TMDB_API_KEY", "\"${properties.getProperty("TMDB_API_KEY")}\""
         buildConfigField "String", "SUBDL_API_KEY", "\"${properties.getProperty("SUBDL_API_KEY")}\""
         buildConfigField "String", "RABBITSTREAM_SOURCE_API", "\"${properties.getProperty("RABBITSTREAM_SOURCE_API")}\""
+        buildConfigField "String", "TORRENTCLAW_API_KEY", "\"${properties.getProperty("TORRENTCLAW_API_KEY") ?: ""}\""
+        buildConfigField "String", "TORBOX_API_KEY", "\"${properties.getProperty("TORBOX_API_KEY") ?: ""}\""
+        buildConfigField "String", "REALDEBRID_API_KEY", "\"${properties.getProperty("REALDEBRID_API_KEY") ?: ""}\""
 
         if (file("src/main/cpp/native-lib.cpp").exists()) {
             externalNativeBuild {

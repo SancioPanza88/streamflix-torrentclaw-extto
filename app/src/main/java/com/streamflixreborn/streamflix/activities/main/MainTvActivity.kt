@@ -28,6 +28,7 @@ import com.streamflixreborn.streamflix.providers.Provider
 import com.streamflixreborn.streamflix.providers.Cine24hProvider
 import com.streamflixreborn.streamflix.providers.FilmyOnlineCcProvider
 import com.streamflixreborn.streamflix.providers.ZaluknijProvider
+import com.streamflixreborn.streamflix.providers.ExtToProvider
 import com.streamflixreborn.streamflix.providers.GuardaSerieProvider
 import com.streamflixreborn.streamflix.utils.AppLanguageManager
 import com.streamflixreborn.streamflix.utils.ProfileManager
@@ -65,6 +66,7 @@ class MainTvActivity : FragmentActivity() {
         FilmyOnlineCcProvider.init(this)
         ZaluknijProvider.init(this)
         GuardaSerieProvider.init(this)
+        ExtToProvider.init(this)
         euroStreamingProvider.init(this)
         SoloLatinoProvider.init(this)
 

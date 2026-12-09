@@ -26,6 +26,7 @@ import com.streamflixreborn.streamflix.databinding.ActivityMainMobileBinding
 import com.streamflixreborn.streamflix.fragments.player.PlayerMobileFragment
 import com.streamflixreborn.streamflix.providers.Cine24hProvider
 import com.streamflixreborn.streamflix.providers.FilmyOnlineCcProvider
+import com.streamflixreborn.streamflix.providers.ExtToProvider
 import com.streamflixreborn.streamflix.providers.GuardaSerieProvider
 import com.streamflixreborn.streamflix.providers.IptvProvider
 import com.streamflixreborn.streamflix.providers.Provider
@@ -63,6 +64,7 @@ class MainMobileActivity : FragmentActivity() {
         Cine24hProvider.init(this)
         FilmyOnlineCcProvider.init(this)
         GuardaSerieProvider.init(this)
+        ExtToProvider.init(this)
         ZaluknijProvider.init(this)
         euroStreamingProvider.init(this)
         SoloLatinoProvider.init(this)

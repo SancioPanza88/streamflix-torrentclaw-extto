@@ -130,7 +130,9 @@ interface Provider {
             VavooProvider("es") to ProviderSupport(movies = false, tvShows = true),
             VavooProvider("pl") to ProviderSupport(movies = false, tvShows = true),
             VavooProvider("en") to ProviderSupport(movies = false, tvShows = true),
-            euroStreamingProvider to ProviderSupport(movies = false, tvShows = true)
+            euroStreamingProvider to ProviderSupport(movies = false, tvShows = true),
+            TorrentClawProvider to ProviderSupport(movies = true, tvShows = true),
+            ExtToProvider to ProviderSupport(movies = true, tvShows = true)
         )
 
         // Helper functions to check support
